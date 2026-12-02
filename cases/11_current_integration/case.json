@@ -1,0 +1,53 @@
+{
+  "case_id": "11_current_integration",
+  "data_file": "data.csv",
+  "column_roles": {
+    "cycle": "Cycle Index",
+    "step": "Step Index",
+    "state": "Step Type",
+    "time": "Time",
+    "voltage": "Voltage",
+    "current": "Current"
+  },
+  "units": {
+    "voltage": "V",
+    "current": "mA",
+    "time": "s"
+  },
+  "active_mass_mg": 20,
+  "selected_cycles": [
+    1,
+    2,
+    50,
+    100
+  ],
+  "dq_dv": {
+    "grid_points": 200,
+    "window": 7
+  },
+  "plot_types": [
+    "voltage_capacity",
+    "dq_dv",
+    "retention_ce",
+    "rate_performance"
+  ],
+  "output_contract": {
+    "required_files": [
+      "voltage_capacity.png",
+      "voltage_capacity.svg",
+      "dq_dv.png",
+      "dq_dv.svg",
+      "retention_ce.png",
+      "retention_ce.svg",
+      "rate_performance.png",
+      "rate_performance.svg",
+      "result.json"
+    ],
+    "required_fields": [
+      "case_id",
+      "analysis",
+      "artifacts",
+      "warnings"
+    ]
+  }
+}

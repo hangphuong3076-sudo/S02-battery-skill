@@ -1,0 +1,80 @@
+{
+  "case_id": "11_current_integration",
+  "provenance": "Analytic generation parameters; no analyzer import or output readback.",
+  "expected": {
+    "analysis": {
+      "schema_version": "battery-analysis/v1",
+      "capacity_unit": "mAh g⁻¹",
+      "reference_cycle": 1,
+      "cycles": [
+        {
+          "cycle": 1,
+          "charge_capacity": 100.0,
+          "discharge_capacity": 96.0,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 100.0
+        },
+        {
+          "cycle": 2,
+          "charge_capacity": 98.0,
+          "discharge_capacity": 94.08,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 98.0
+        },
+        {
+          "cycle": 3,
+          "charge_capacity": 96.0,
+          "discharge_capacity": 92.16,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 96.0
+        }
+      ],
+      "rate_stages": [
+        {
+          "start_cycle": 1,
+          "end_cycle": 3,
+          "current_ma": 2.0,
+          "c_rate": null
+        }
+      ]
+    }
+  },
+  "analytic_targets": {
+    "dq_dv": [
+      {
+        "cycle": 1,
+        "branch": "charge",
+        "interior_dq_dv": 83.33333333333334
+      },
+      {
+        "cycle": 1,
+        "branch": "discharge",
+        "interior_dq_dv": -80.0
+      },
+      {
+        "cycle": 2,
+        "branch": "charge",
+        "interior_dq_dv": 81.66666666666667
+      },
+      {
+        "cycle": 2,
+        "branch": "discharge",
+        "interior_dq_dv": -78.4
+      }
+    ],
+    "tolerances": {
+      "rtol": 1e-06,
+      "atol": 1e-08,
+      "derivative_rtol": 0.05,
+      "exclude_grid_points_each_edge": 5
+    }
+  },
+  "required_warning_concepts": [],
+  "observations": {
+    "zero_origin_observed": false,
+    "capacity_source": "current_time_integral",
+    "truncated_last_cycle": false,
+    "missing_charge": false,
+    "completeness": "not asserted: endpoint truncation cannot generally be detected from numeric rows alone"
+  }
+}
