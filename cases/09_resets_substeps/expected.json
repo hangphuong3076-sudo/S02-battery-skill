@@ -1,0 +1,61 @@
+{
+  "case_id": "09_resets_substeps",
+  "provenance": "Analytic generation parameters; no analyzer import or output readback.",
+  "expected": {
+    "analysis": {
+      "schema_version": "battery-analysis/v1",
+      "capacity_unit": "mAh",
+      "reference_cycle": 1,
+      "cycles": [
+        {
+          "cycle": 1,
+          "charge_capacity": 2.0,
+          "discharge_capacity": 1.92,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 100.0
+        },
+        {
+          "cycle": 2,
+          "charge_capacity": 1.96,
+          "discharge_capacity": 1.8816,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 98.0
+        },
+        {
+          "cycle": 3,
+          "charge_capacity": 1.92,
+          "discharge_capacity": 1.8432,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 96.0
+        }
+      ],
+      "rate_stages": [
+        {
+          "start_cycle": 1,
+          "end_cycle": 3,
+          "current_ma": 2.0,
+          "c_rate": null
+        }
+      ]
+    }
+  },
+  "analytic_targets": {
+    "dq_dv": [],
+    "tolerances": {
+      "rtol": 1e-06,
+      "atol": 1e-08,
+      "derivative_rtol": 0.05,
+      "exclude_grid_points_each_edge": 5
+    }
+  },
+  "required_warning_concepts": [
+    "missing_active_mass"
+  ],
+  "observations": {
+    "zero_origin_observed": true,
+    "capacity_source": "observed_capacity",
+    "truncated_last_cycle": false,
+    "missing_charge": false,
+    "completeness": "not asserted: endpoint truncation cannot generally be detected from numeric rows alone"
+  }
+}

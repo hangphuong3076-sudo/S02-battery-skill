@@ -1,0 +1,107 @@
+{
+  "case_id": "01_neware_mass",
+  "provenance": "Analytic generation parameters; no analyzer import or output readback.",
+  "expected": {
+    "analysis": {
+      "schema_version": "battery-analysis/v1",
+      "capacity_unit": "mAh g⁻¹",
+      "reference_cycle": 1,
+      "cycles": [
+        {
+          "cycle": 1,
+          "charge_capacity": 200.0,
+          "discharge_capacity": 192.0,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 100.0
+        },
+        {
+          "cycle": 2,
+          "charge_capacity": 196.0,
+          "discharge_capacity": 188.16,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 98.0
+        },
+        {
+          "cycle": 50,
+          "charge_capacity": 192.0,
+          "discharge_capacity": 184.32,
+          "coulombic_efficiency_pct": 96.0,
+          "retention_pct": 96.0
+        },
+        {
+          "cycle": 100,
+          "charge_capacity": 188.0,
+          "discharge_capacity": 180.47999999999996,
+          "coulombic_efficiency_pct": 95.99999999999999,
+          "retention_pct": 93.99999999999999
+        }
+      ],
+      "rate_stages": [
+        {
+          "start_cycle": 1,
+          "end_cycle": 100,
+          "current_ma": 2.0,
+          "c_rate": null
+        }
+      ]
+    }
+  },
+  "analytic_targets": {
+    "dq_dv": [
+      {
+        "cycle": 1,
+        "branch": "charge",
+        "interior_dq_dv": 166.66666666666669
+      },
+      {
+        "cycle": 1,
+        "branch": "discharge",
+        "interior_dq_dv": -160.0
+      },
+      {
+        "cycle": 2,
+        "branch": "charge",
+        "interior_dq_dv": 163.33333333333334
+      },
+      {
+        "cycle": 2,
+        "branch": "discharge",
+        "interior_dq_dv": -156.8
+      },
+      {
+        "cycle": 50,
+        "branch": "charge",
+        "interior_dq_dv": 160.0
+      },
+      {
+        "cycle": 50,
+        "branch": "discharge",
+        "interior_dq_dv": -153.6
+      },
+      {
+        "cycle": 100,
+        "branch": "charge",
+        "interior_dq_dv": 156.66666666666669
+      },
+      {
+        "cycle": 100,
+        "branch": "discharge",
+        "interior_dq_dv": -150.39999999999998
+      }
+    ],
+    "tolerances": {
+      "rtol": 1e-06,
+      "atol": 1e-08,
+      "derivative_rtol": 0.05,
+      "exclude_grid_points_each_edge": 5
+    }
+  },
+  "required_warning_concepts": [],
+  "observations": {
+    "zero_origin_observed": true,
+    "capacity_source": "observed_capacity",
+    "truncated_last_cycle": false,
+    "missing_charge": false,
+    "completeness": "not asserted: endpoint truncation cannot generally be detected from numeric rows alone"
+  }
+}
