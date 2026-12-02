@@ -1,5 +1,6 @@
 """Standalone battery analysis and contract-driven PNG/SVG export."""
 import argparse
+import csv
 import io
 import json
 import re
@@ -14,7 +15,7 @@ import matplotlib.pyplot as plt
 PLOTS = ("voltage_capacity", "dq_dv", "retention_ce", "rate_performance")
 ALIASES = {
     "cycle": ("cycle", "cycleindex", "cyclenumber", "循环序号", "循环号", "循环"),
-    "state": ("state", "steptype", "status", "mode", "工步类型", "状态"),
+    "state": ("state", "steptype", "status", "工步类型", "状态"),
     "step": ("step", "stepindex", "工步序号"),
     "time": ("time", "testtime", "totaltime", "时间", "测试时间"),
     "voltage": ("voltage", "ewe", "电压"),
@@ -78,17 +79,16 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
     normalized = normalize_table(table, column_roles=column_roles, units=units)
     warnings = normalized["warnings"]
     cols = {c["role"]: (i, c["unit"]) for i, c in enumerate(normalized["columns"]) if c["role"]}
+    if not set(cols) & {"voltage", "current", "capacity", "charge_capacity", "discharge_capacity"}:
+        raise ValueError("No battery signals; inspect data and supply column_roles")
     if "voltage" not in cols:
-        raise ValueError("Missing voltage column; inspect data and supply column_roles")
+        warnings.append("missing_voltage: capacity analysis retained; voltage/dQ plots unavailable")
     if active_mass_mg is not None and (number(active_mass_mg) is None or active_mass_mg <= 0):
         raise ValueError("active_mass_mg must be positive")
     capacity_roles = [r for r in ("capacity", "charge_capacity", "discharge_capacity") if r in cols]
-    specific = [str(cols[r][1]).replace(" ", "") in ("mAh/g", "mAhg⁻¹", "mAhg^-1") for r in capacity_roles]
-    if any(specific) and not all(specific):
-        raise ValueError("Mixed absolute and specific capacity columns require explicit adaptation")
-    is_specific = bool(any(specific) or active_mass_mg is not None)
+    specific = {r: str(cols[r][1]).replace(" ", "") in ("mAh/g", "mAhg⁻¹", "mAhg^-1") for r in capacity_roles}
+    is_specific = bool(any(specific.values()) or active_mass_mg is not None)
     capacity_unit = "mAh g⁻¹" if is_specific else "mAh"
-    mass_factor = 1000 / active_mass_mg if active_mass_mg is not None and not any(specific) else 1
     if not is_specific:
         warnings.append("missing_active_mass: absolute capacity retained in mAh")
 
@@ -125,6 +125,8 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
         if len(row) != len(normalized["columns"]):
             raise ValueError(f"Row {row_index + 1} has wrong column count")
         parsed.append({role: get(row, role) for role in cols})
+    if any(r.get(role) is not None and r[role] < 0 for r in parsed for role in capacity_roles):
+        raise ValueError("Negative capacity counter unsupported; verify signed-counter semantics and adapt to a nonnegative cumulative branch counter")
     for row_index, r in enumerate(parsed):
         state = r.get("state")
         if state:
@@ -195,6 +197,14 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                 continue
             separate = branch + "_capacity"
             role = separate if separate in cols else "capacity" if "capacity" in cols else None
+            # Integration starts in absolute mAh regardless of the other branch's unit.
+            mass_factor = 1
+            if is_specific and not specific.get(role, False):
+                if active_mass_mg is None:
+                    capacities[branch] = None
+                    warnings.append(f"missing_active_mass: cycle {cycle} {branch}: absolute {'measured' if role else 'integrated'} capacity cannot convert to {capacity_unit}; branch and curves omitted")
+                    continue
+                mass_factor = 1000 / active_mass_mg
             q, volts, total, last, last_row = [], [], 0., None, None
             if role == separate:
                 observed = [r[role] for r in cr if r.get(role) is not None]
@@ -213,7 +223,9 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                             last = None
                             continue
                         if last is not None:
-                            total += value - last if value >= last else max(value, 0)
+                            if value < last:
+                                warnings.append(f"capacity_reset_or_ambiguity: cycle {cycle} {branch}: decreasing counter treated as reset; confirm cumulative-counter/reset semantics (noise can also decrease readings)")
+                            total += value - last if value >= last else value
                         last = value
                     else:
                         if r.get("time") is None or r.get("current") is None:
@@ -235,7 +247,7 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                 warnings.append(f"insufficient_capacity_data: cycle {cycle} {branch}")
             if not role:
                 warnings.append(f"integrated_capacity: cycle {cycle} {branch}")
-            if cycle not in selected:
+            if cycle not in selected or not volts:
                 continue
             curves.append({"cycle": cycle, "branch": branch, "capacity": q, "voltage_v": volts})
             unique = sorted(set(volts))
@@ -279,7 +291,7 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
             "dq_dv_parameters": params, "rate_stages": stages}
 
 
-def read_table(path):
+def read_table(path, *, column_roles=None):
     raw = Path(path).read_bytes()
     for encoding in ("utf-8-sig", "gb18030"):
         try:
@@ -290,14 +302,33 @@ def read_table(path):
     else:
         raise ValueError("Data must be UTF-8/BOM or GB18030")
     lines = text.splitlines()
-    header = 0
+    header = None
     for line in lines:
         match = re.search(r"Nb header lines\s*:\s*(\d+)", line)
         if match:
             header = int(match.group(1)) - 1
             break
-    frame = pd.read_csv(io.StringIO("\n".join(lines[header:])), sep=None, engine="python")
-    return {"columns": list(frame.columns), "rows": frame.where(pd.notna(frame), None).values.tolist()}
+    names = [v for v in (column_roles or {}).values() if isinstance(v, str)]
+    candidates = [header] if header is not None else range(len(lines))
+    for index in candidates:
+        if not 0 <= index < len(lines):
+            raise ValueError("BioLogic header index outside file")
+        for delimiter in ("\t", ",", ";"):
+            columns = [c.strip() for c in next(csv.reader([lines[index]], delimiter=delimiter))]
+            if len(columns) < 2 or (names and not all(columns.count(name) == 1 for name in names)):
+                continue
+            if not names and header is None:
+                try:
+                    identified = normalize_table({"columns": columns, "rows": []})
+                except ValueError:
+                    continue
+                roles = {c["role"] for c in identified["columns"] if c["role"]}
+                if len(roles) < 2 or not roles & {"voltage", "current", "capacity", "charge_capacity", "discharge_capacity"}:
+                    continue
+            frame = pd.read_csv(io.StringIO("\n".join(lines[index:])), sep=delimiter, engine="python")
+            frame.columns = columns
+            return {"columns": list(frame.columns), "rows": frame.where(pd.notna(frame), None).values.tolist()}
+    raise ValueError("Cannot identify a battery table header; supply explicit mapped column names or adapt the verified instrument format")
 
 
 def render(kind, analysis, options):
@@ -375,7 +406,7 @@ def run(case_path, output):
     kinds = case.get("plot_types", list(PLOTS))
     if not kinds or set(kinds) - set(PLOTS):
         raise ValueError("Unsupported plot_types")
-    analysis = analyze(read_table(case_path.parent / case["data_file"]), **{k: case[k] for k in
+    analysis = analyze(read_table(case_path.parent / case["data_file"], column_roles=case.get("column_roles")), **{k: case[k] for k in
                        ("column_roles", "units", "active_mass_mg", "selected_cycles", "dq_dv") if k in case})
     filenames = contract.get("filenames", {})
     names = {kind: filenames.get(kind, {ext: f"{kind}.{ext}" for ext in ("png", "svg")}) for kind in kinds}
