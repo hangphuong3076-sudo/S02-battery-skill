@@ -405,7 +405,9 @@ def render(kind, analysis, options):
     ax.set_ylabel(axes["y_label"])
     if options.get("title"):
         ax.set_title(options["title"])
-    ax.grid(alpha=.2)
+    for axis in fig.axes:
+        axis.tick_params(axis="both", which="both", direction="in")
+        axis.grid(False)
     if ax.lines:
         handles, labels = ax.get_legend_handles_labels()
         entries = dict(zip(labels, handles))

@@ -68,6 +68,11 @@ class BatterySmoke(unittest.TestCase):
             observed = []
             savefig = Figure.savefig
             def capture(fig, target, **kwargs):
+                for axis in fig.axes:
+                    self.assertEqual(axis.xaxis.get_tick_params().get("direction"), "in")
+                    self.assertEqual(axis.yaxis.get_tick_params().get("direction"), "in")
+                    self.assertFalse(axis.xaxis.get_tick_params().get("gridOn", False))
+                    self.assertFalse(axis.yaxis.get_tick_params().get("gridOn", False))
                 if Path(target).stem == "retention_ce":
                     self.assertEqual(len(fig.axes), 2)
                     self.assertEqual(fig.axes[1].get_ylabel(), "Coulombic efficiency (%)")

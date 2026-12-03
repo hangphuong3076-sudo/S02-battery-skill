@@ -37,7 +37,7 @@ The runner is single-sample: `sample`, `样品`, `Cell` or an explicit `sample` 
 
 `voltage_capacity` and `dq_dv` may contain multiple entries for the same cycle/branch, in acquisition segment order. Each entry has equal-length numeric arrays; no new schema or null separators are needed. Rest, missing voltage/capacity and step changes break plotted lines and dQ/dV interpolation. Measured capacity statistics remain independent of voltage availability and drawing segmentation; integration also never spans noncontiguous rows or step changes. Continuous inputs retain one entry per cycle/branch.
 
-All four plots are default; explicit `plot_types` may select a subset, each still exported in both formats. Default dimensions are 7 × 4.5 inches at 150 DPI. The output contract supports:
+All four plots are default; explicit `plot_types` may select a subset, each still exported in both formats. Default dimensions are 7 × 4.5 inches at 150 DPI, with inward x/y ticks (`direction="in"`) and no background gridlines. The output contract supports:
 
 - `figsize`: `[width_inches, height_inches]`; `width`, `height`: pixels; `dpi`: numeric resolution.
 - `labels`: `{x_label, y_label, y_right_label}` and `title`.
