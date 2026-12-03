@@ -15,6 +15,39 @@ spec.loader.exec_module(battery)
 
 
 class BatterySmoke(unittest.TestCase):
+    def test_csv_text_ids_and_missing_measurements(self):
+        for identifier in ("01", "NA"):
+            raw = ("Sample,Cycle,State,Capacity(mAh),Voltage(V)\n"
+                   f"{identifier},1,charge,0,3\n{identifier},1,charge,1,NA\n"
+                   "1,1,charge,0,3\n1,1,charge,10,4\n").encode()
+            with self.subTest(identifier=identifier), patch.object(Path, "read_bytes", return_value=raw):
+                table = battery.read_table(Path("memory.csv"))
+                self.assertEqual(table["rows"][0][0], identifier)
+                with self.assertRaisesRegex(ValueError, "Multiple samples.*split"):
+                    battery.analyze(table)
+                table["rows"] = table["rows"][:2]
+                a = battery.analyze(table, selected_cycles=[1])
+                self.assertEqual(a["cycles"][0]["charge_capacity"], 1)
+                self.assertEqual(a["voltage_capacity"][0]["voltage_v"], [3])
+
+    def test_zero_current_boundary_and_state_priority(self):
+        table = {"columns": ["Cycle", "Current(mA)", "Charge Capacity(mAh)", "Voltage(V)"],
+                 "rows": [[1, i, q, v] for i, q, v in
+                          [(1, 0, 3), (1, 1, 3.1), (0, 1, 3.2), (1, 2, 3.3), (1, 3, 3.4)]]}
+        a = battery.analyze(table, selected_cycles=[1])
+        self.assertEqual([c["voltage_v"] for c in a["voltage_capacity"]], [[3, 3.1], [3.3, 3.4]])
+        table["columns"].append("State")
+        for row in table["rows"]:
+            row.append("charge")
+        a = battery.analyze(table, selected_cycles=[1])
+        self.assertEqual(a["voltage_capacity"][0]["voltage_v"], [3, 3.1, 3.2, 3.3, 3.4])
+        table["columns"].pop()
+        for row in table["rows"]:
+            row.pop()
+            row[1] = None
+        a = battery.analyze(table, selected_cycles=[1])
+        self.assertEqual(a["cycles"][0]["charge_capacity"], 3)
+
     def test_independent_tiny_fixture_and_real_exports(self):
         # Charge 2 mAh, discharge 1.8 then 0.9 mAh; analytic slopes +2 and -1.8/-0.9.
         with tempfile.TemporaryDirectory() as tmp:
@@ -92,6 +125,38 @@ class BatterySmoke(unittest.TestCase):
             row.pop(1)
         a = battery.analyze(separate, selected_cycles=[1])
         self.assertEqual(a["cycles"][0]["coulombic_efficiency_pct"], 75)
+
+    def test_explicit_sample_reference_and_efficiency_boundaries(self):
+        table = {"columns": ["ID", "Cycle", "State", "Capacity(mAh)"],
+                 "rows": [["X", 1, "discharge", 0], ["X", 1, "discharge", 2],
+                          ["X", 2, "discharge", 0], ["X", 2, "discharge", 1]]}
+        a = battery.analyze(table, column_roles={"sample": "ID"}, reference_cycle=2)
+        self.assertEqual([c["retention_pct"] for c in a["cycles"]], [200, 100])
+        table["rows"][-1][3] = 0
+        a = battery.analyze(table, column_roles={"sample": "ID"}, reference_cycle=2)
+        self.assertTrue(all(c["retention_pct"] is None for c in a["cycles"]))
+        self.assertTrue(any("reference" in w for w in a["warnings"]))
+        with self.assertRaisesRegex(ValueError, "efficiency_ratio"):
+            battery.analyze(table, efficiency_ratio="charge/discharge")
+        table["rows"][-1][0] = "Y"
+        with self.assertRaisesRegex(ValueError, "split"):
+            battery.analyze(table, column_roles={"sample": "ID"})
+
+    def test_segmented_counter_and_actual_plot_lines(self):
+        table = {"columns": ["Cycle", "State", "Capacity(mAh)", "Voltage(V)", "Step"],
+                 "rows": [[1, "charge", q, v, step] for q, v, step in
+                          [(0, 3, "CC"), (.5, 3.1, "CC"), (1, 3.2, "CC"),
+                           (1.5, 3.3, "CV"), (2, 3.4, "CV"), (2.5, 3.5, "CV")]]}
+        a = battery.analyze(table, selected_cycles=[1])
+        self.assertEqual(a["cycles"][0]["charge_capacity"], 2.5)
+        self.assertEqual(len(a["voltage_capacity"]), 2)
+        self.assertEqual(len(a["dq_dv"]), 2)
+        fig, _ = battery.render("voltage_capacity", a, {})
+        try:
+            self.assertEqual([list(line.get_xdata()) for line in fig.axes[0].lines],
+                             [[0, .5, 1], [1.5, 2, 2.5]])
+        finally:
+            battery.plt.close(fig)
 
     def test_ambiguous_roles_and_invalid_parameters_fail(self):
         with self.assertRaisesRegex(ValueError, "Ambiguous voltage"):

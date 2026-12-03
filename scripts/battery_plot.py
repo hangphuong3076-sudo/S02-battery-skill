@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 
 PLOTS = ("voltage_capacity", "dq_dv", "retention_ce", "rate_performance")
 ALIASES = {
+    "sample": ("sample", "\u6837\u54c1", "cell"),
     "cycle": ("cycle", "cycleindex", "cyclenumber", "循环序号", "循环号", "循环"),
     "state": ("state", "steptype", "status", "工步类型", "状态"),
     "step": ("step", "stepindex", "工步序号"),
@@ -75,7 +76,9 @@ def normalize_table(table, *, column_roles=None, units=None):
 
 
 def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
-            selected_cycles=None, dq_dv=None):
+            selected_cycles=None, dq_dv=None, reference_cycle=None, efficiency_ratio=None):
+    if efficiency_ratio not in (None, "discharge/charge"):
+        raise ValueError("Unsupported efficiency_ratio; adapt the requested efficiency protocol explicitly")
     normalized = normalize_table(table, column_roles=column_roles, units=units)
     warnings = normalized["warnings"]
     cols = {c["role"]: (i, c["unit"]) for i, c in enumerate(normalized["columns"]) if c["role"]}
@@ -97,8 +100,11 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
             return None
         i, unit = cols[role]
         raw = row[i]
-        if role == "state":
-            return str(raw).strip().lower()
+        if role in ("state", "sample", "step"):
+            if raw is None or (not isinstance(raw, str) and number(raw) is None):
+                return None
+            text = str(raw).strip()
+            return text.lower() if role == "state" else text or None
         if role == "time" and isinstance(raw, str) and ":" in raw:
             parts = raw.split(":")
             if len(parts) != 3:
@@ -125,6 +131,9 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
         if len(row) != len(normalized["columns"]):
             raise ValueError(f"Row {row_index + 1} has wrong column count")
         parsed.append({role: get(row, role) for role in cols})
+    samples = {r["sample"] for r in parsed if r.get("sample") is not None}
+    if len(samples) > 1:
+        raise ValueError("Multiple samples detected; split the table by sample before analysis")
     if any(r.get(role) is not None and r[role] < 0 for r in parsed for role in capacity_roles):
         raise ValueError("Negative capacity counter unsupported; verify signed-counter semantics and adapt to a nonnegative cumulative branch counter")
     for row_index, r in enumerate(parsed):
@@ -142,7 +151,7 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
         else:
             current = r.get("current")
             branch = "charge" if current and current > 0 else "discharge" if current and current < 0 else None
-            if branch is None:
+            if current is None:
                 # Independent cumulative columns can remain nonzero on the other branch.
                 for neighbor_index in (row_index - 1, row_index + 1):
                     if not 0 <= neighbor_index < len(parsed):
@@ -205,7 +214,7 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                     warnings.append(f"missing_active_mass: cycle {cycle} {branch}: absolute {'measured' if role else 'integrated'} capacity cannot convert to {capacity_unit}; branch and curves omitted")
                     continue
                 mass_factor = 1000 / active_mass_mg
-            q, volts, total, last, last_row = [], [], 0., None, None
+            q, volts, point_rows, total, last, last_row = [], [], [], 0., None, None
             if role == separate:
                 observed = [r[role] for r in cr if r.get(role) is not None]
                 origin = min(observed) if observed else None
@@ -214,6 +223,7 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                     if r.get(role) is not None and r.get("voltage") is not None:
                         q.append((r[role] - origin) * mass_factor)
                         volts.append(r["voltage"])
+                        point_rows.append(r)
             else:
                 valid_count = 0
                 for r in br:
@@ -231,7 +241,7 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                         if r.get("time") is None or r.get("current") is None:
                             last_row = None
                             continue
-                        if last_row is not None and r["row_index"] == last_row["row_index"] + 1:
+                        if last_row is not None and r["row_index"] == last_row["row_index"] + 1 and r.get("step") == last_row.get("step"):
                             dt = r["time"] - last_row["time"]
                             if dt < 0:
                                 warnings.append(f"time_reset: cycle {cycle} {branch}")
@@ -242,6 +252,7 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                     if r.get("voltage") is not None:
                         q.append(total * mass_factor)
                         volts.append(r["voltage"])
+                        point_rows.append(r)
                 capacities[branch] = total * mass_factor if valid_count >= 2 else None
             if capacities[branch] is None:
                 warnings.append(f"insufficient_capacity_data: cycle {cycle} {branch}")
@@ -249,17 +260,26 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
                 warnings.append(f"integrated_capacity: cycle {cycle} {branch}")
             if cycle not in selected or not volts:
                 continue
-            curves.append({"cycle": cycle, "branch": branch, "capacity": q, "voltage_v": volts})
-            unique = sorted(set(volts))
-            if len(unique) < 3:
-                warnings.append(f"dq_dv_skipped: cycle {cycle} {branch}: fewer than three distinct voltages")
-                continue
-            means = [np.mean([v for v, x in zip(q, volts) if x == voltage]) for voltage in unique]
-            grid = np.linspace(unique[0], unique[-1], n)
-            interp = np.interp(grid, unique, means)
-            smooth = np.convolve(np.pad(interp, window // 2, mode="edge"), np.ones(window) / window, mode="valid")
-            derivatives.append({"cycle": cycle, "branch": branch, "voltage_v": grid.tolist(),
-                                "dq_dv": np.gradient(smooth, grid).tolist(), "capacity_unit": capacity_unit})
+            segments = []
+            for value, voltage, row in zip(q, volts, point_rows):
+                if (not segments or row["row_index"] != segments[-1][-1][2]["row_index"] + 1
+                        or row.get("step") != segments[-1][-1][2].get("step")):
+                    segments.append([])
+                segments[-1].append((value, voltage, row))
+            for segment in segments:
+                q = [point[0] for point in segment]
+                volts = [point[1] for point in segment]
+                curves.append({"cycle": cycle, "branch": branch, "capacity": q, "voltage_v": volts})
+                unique = sorted(set(volts))
+                if len(unique) < 3:
+                    warnings.append(f"dq_dv_skipped: cycle {cycle} {branch}: fewer than three distinct voltages")
+                    continue
+                means = [np.mean([v for v, x in zip(q, volts) if x == voltage]) for voltage in unique]
+                grid = np.linspace(unique[0], unique[-1], n)
+                interp = np.interp(grid, unique, means)
+                smooth = np.convolve(np.pad(interp, window // 2, mode="edge"), np.ones(window) / window, mode="valid")
+                derivatives.append({"cycle": cycle, "branch": branch, "voltage_v": grid.tolist(),
+                                    "dq_dv": np.gradient(smooth, grid).tolist(), "capacity_unit": capacity_unit})
         charge, discharge = capacities["charge"], capacities["discharge"]
         completeness = "unknown" if charge is not None and discharge is not None else "discharge_only" if discharge is not None else "partial"
         cycles.append({"cycle": cycle, "charge_capacity": charge, "discharge_capacity": discharge,
@@ -269,7 +289,10 @@ def analyze(table, *, column_roles=None, units=None, active_mass_mg=None,
         supplied_rates = [abs(r["c_rate"]) for r in cr if r.get("c_rate")]
         rates.append((cycle, float(np.median(currents)) if currents else None,
                       float(np.median(supplied_rates)) if supplied_rates else None))
-    reference = next((c for c in cycles if c["discharge_capacity"] is not None and c["discharge_capacity"] > 0), None)
+    reference = next((c for c in cycles if c["discharge_capacity"] is not None and c["discharge_capacity"] > 0
+                      and (reference_cycle is None or c["cycle"] == reference_cycle)), None)
+    if reference is None:
+        warnings.append(f"invalid_reference_cycle: {reference_cycle!r}: missing or nonpositive discharge capacity; retention unavailable")
     for c in cycles:
         if reference and c["discharge_capacity"] is not None:
             c["retention_pct"] = 100 * c["discharge_capacity"] / reference["discharge_capacity"]
@@ -325,7 +348,8 @@ def read_table(path, *, column_roles=None):
                 roles = {c["role"] for c in identified["columns"] if c["role"]}
                 if len(roles) < 2 or not roles & {"voltage", "current", "capacity", "charge_capacity", "discharge_capacity"}:
                     continue
-            frame = pd.read_csv(io.StringIO("\n".join(lines[index:])), sep=delimiter, engine="python")
+            frame = pd.read_csv(io.StringIO("\n".join(lines[index:])), sep=delimiter, engine="python",
+                                dtype=str, keep_default_na=False)
             frame.columns = columns
             return {"columns": list(frame.columns), "rows": frame.where(pd.notna(frame), None).values.tolist()}
     raise ValueError("Cannot identify a battery table header; supply explicit mapped column names or adapt the verified instrument format")
@@ -383,7 +407,9 @@ def render(kind, analysis, options):
         ax.set_title(options["title"])
     ax.grid(alpha=.2)
     if ax.lines:
-        ax.legend(fontsize=7)
+        handles, labels = ax.get_legend_handles_labels()
+        entries = dict(zip(labels, handles))
+        ax.legend(entries.values(), entries.keys(), fontsize=7)
     else:
         ax.text(.5, .5, "No usable selected data", transform=ax.transAxes, ha="center")
     fig.tight_layout()
@@ -400,6 +426,8 @@ def run(case_path, output):
     allowed_contract = {"required_files", "required_fields", "filenames", "figsize", "width", "height", "dpi", "labels", "title", "plots"}
     if set(contract) - allowed_contract:
         raise ValueError(f"Unsupported output_contract keys: {sorted(set(contract) - allowed_contract)}; inspect and adapt actual contract")
+    if set(contract.get("plots", {})) - set(PLOTS):
+        raise ValueError("Unknown output_contract.plots keys; adapt actual contract")
     fields = contract.get("required_fields", ["case_id", "analysis", "artifacts", "warnings"])
     if set(fields) - {"case_id", "analysis", "artifacts", "warnings"}:
         raise ValueError("Unsupported required_fields; adapt actual contract rather than inventing values")
@@ -407,7 +435,7 @@ def run(case_path, output):
     if not kinds or set(kinds) - set(PLOTS):
         raise ValueError("Unsupported plot_types")
     analysis = analyze(read_table(case_path.parent / case["data_file"], column_roles=case.get("column_roles")), **{k: case[k] for k in
-                       ("column_roles", "units", "active_mass_mg", "selected_cycles", "dq_dv") if k in case})
+                       ("column_roles", "units", "active_mass_mg", "selected_cycles", "dq_dv", "reference_cycle", "efficiency_ratio") if k in case})
     filenames = contract.get("filenames", {})
     names = {kind: filenames.get(kind, {ext: f"{kind}.{ext}" for ext in ("png", "svg")}) for kind in kinds}
     planned = [name for paths in names.values() for name in paths.values()] + ["result.json"]
