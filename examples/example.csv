@@ -1,0 +1,19 @@
+Cycle,Step Type,Time (s),Voltage (V),Current (mA),Charge Capacity (mAh),Discharge Capacity (mAh)
+1,charge,0,3.0,10,0,0
+1,charge,360,3.6,10,1,0
+1,charge,720,4.2,10,2,0
+1,discharge,720,4.2,-10,2,0
+1,discharge,1080,3.6,-10,2,0.9
+1,discharge,1440,3.0,-10,2,1.8
+2,charge,0,3.0,10,0,0
+2,charge,360,3.6,10,0.9,0
+2,charge,720,4.2,10,1.8,0
+2,discharge,720,4.2,-10,1.8,0
+2,discharge,1080,3.6,-10,1.8,0.81
+2,discharge,1440,3.0,-10,1.8,1.62
+3,charge,0,3.0,10,0,0
+3,charge,360,3.6,10,0.8,0
+3,charge,720,4.2,10,1.6,0
+3,discharge,720,4.2,-10,1.6,0
+3,discharge,1080,3.6,-10,1.6,0.72
+3,discharge,1440,3.0,-10,1.6,1.44

@@ -1,3 +1,2 @@
-numpy
-pandas
-matplotlib
+# Python >= 3.8
+# Standard library only; no third-party packages are required.

@@ -1,0 +1,15 @@
+{
+  "case_id": "synthetic-three-cycle-example",
+  "active_mass": {
+    "value": 10,
+    "unit": "mg"
+  },
+  "target_cycles": [1, 2, 3],
+  "retention_reference": 1,
+  "capacity_type": "discharge",
+  "coulombic_efficiency": "discharge/charge",
+  "figure_width": {
+    "value": 89,
+    "unit": "mm"
+  }
+}
