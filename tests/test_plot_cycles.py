@@ -720,7 +720,19 @@ class PlotCyclesTests(unittest.TestCase):
         self.assertLessEqual(report["file_count"], 50)
         self.assertLessEqual(report["total_bytes"], 2 * 1024 * 1024)
         self.assertTrue((output / "plot_cycles.py").is_file())
+        self.assertTrue((output / "scripts" / "plot_cycles.py").is_file())
+        self.assertEqual((output / "plot_cycles.py").read_bytes(), (output / "scripts" / "plot_cycles.py").read_bytes())
         self.assertTrue((output / "examples" / "example.csv").is_file())
+        standalone_out = self.root / "scripts-run-out"
+        ran = subprocess.run(
+            [sys.executable, "-B", str(output / "scripts" / "plot_cycles.py"),
+             str(output / "examples" / "example.csv"), str(output / "examples" / "example_config.json"),
+             str(standalone_out)],
+            cwd=str(self.root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads(ran.stdout)["status"], "success")
+        self.assertTrue((standalone_out / "figure.svg").is_file())
         repeated = subprocess.run(
             [sys.executable, "-B", str(ROOT / "tools" / "build_package.py"), str(output)],
             cwd=str(self.root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

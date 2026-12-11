@@ -1744,7 +1744,14 @@ def _apply_output_contract(result, config):
     contract = config.get("output_contract") if isinstance(config, dict) else None
     if contract is None:
         return
-    fields = list(contract.keys()) if isinstance(contract, dict) else list(contract) if isinstance(contract, list) else []
+    if isinstance(contract, dict) and isinstance(contract.get("required_fields"), list):
+        fields = list(contract["required_fields"])
+    elif isinstance(contract, dict):
+        fields = [k for k in contract.keys() if _norm(k) != "requiredfiles"]
+    elif isinstance(contract, list):
+        fields = list(contract)
+    else:
+        fields = []
     aliases = {
         "figure": "outputs", "figuresvg": "outputs", "svg": "outputs", "figurepath": "outputs",
         "editablesource": "outputs", "artifacts": "outputs", "files": "outputs", "exports": "outputs",
@@ -1851,6 +1858,16 @@ def run(csv_path, config_path, outdir):
         result["warnings"] = list(dict.fromkeys(result["warnings"]))
         result["generated_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         _write_json(result_path, result)
+        summary = {
+            "status": result["status"],
+            "case_id": result["case_id"],
+            "cycles": len(result["per_cycle"]),
+            "target_cycles": result["target_cycles"],
+            "retention": result["retention"],
+            "outputs": [item["path"] for item in result["outputs"]],
+            "warnings": result["warnings"],
+        }
+        sys.stdout.write(json.dumps(_json_safe(summary), ensure_ascii=False) + "\n")
         return 0
     except Exception as exc:
         try:

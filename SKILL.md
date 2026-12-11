@@ -1,44 +1,42 @@
 ---
 name: battery-cycle-plot
-description: Turn one battery cycling test record (CSV) plus a JSON plotting config into an accurate charge/discharge and cycle-performance figure (figure.svg) and result.json, computing specific capacity, retention and coulombic efficiency strictly by the config. Use for "电池充放电与循环性能作图" tasks.
+description: "Required for every battery charge/discharge and cycle-performance plotting case (电池充放电与循环性能作图, /input/case.json with a cycling CSV and JSON config): read this SKILL.md first (if the skill tool fails: cat /skills/weekly-skill/SKILL.md). One stdlib script identifies charge/discharge steps and cycles, converts specific capacity strictly by the JSON config, renders editable figure.svg and writes result.json."
 ---
 
 # Battery charge/discharge and cycle-performance plot
 
-All the work is done by one deterministic script that ships next to this file. Do not rewrite or re-implement it; run it, check its output, and report.
+The model in this harness cannot view images (`read_image` is refused). Do not try to inspect figures visually. Work from the input files, the script output, and `result.json`. Target finishing the first complete deliverable within 3 tool calls.
 
-## Run
+## Start here (3 steps)
 
-```bash
-python3 "<directory of this SKILL.md>/plot_cycles.py" <data.csv> <config.json> <output_dir>
-```
+1. **Read inputs in one command**: inspect `/input` (or the task's input directory), reading `/input/task.md`, `/input/case.json`, and any plotting requirement JSON file (`ls -la /input && cat /input/case.json /input/task.md` — whatever exists). Note:
+   - `case_id`, `output_contract` (required filenames and `result.json` keys), and output directory (default `/app/output`);
+   - the cycling CSV path (`<data.csv>`) and plotting config JSON path (`<config.json>`; if plotting parameters live directly inside `/input/case.json`, pass `/input/case.json`).
 
-- `<data.csv>`: the battery test record given by the task. `<config.json>`: the plotting/requirement JSON given by the task.
-- `<output_dir>`: the result directory the task names (for example `/app/output`). If the task names none, use `./output`.
-- Requirements: Python 3.8 or newer, standard library only. Nothing to install; do not pip install anything.
-- If `python3` is not found, use `python`. Run the command once per CSV/JSON pair.
+2. **Run the bundled stdlib script once**:
+   ```bash
+   python3 /skills/weekly-skill/scripts/plot_cycles.py <data.csv> <config.json> /app/output
+   ```
+   - Identical standalone copy is also at `/skills/weekly-skill/plot_cycles.py` (or `<directory of this SKILL.md>/plot_cycles.py` outside Harbor).
+   - Pure Python standard library (Python 3.8+); do not `pip install` anything.
+   - Writes `/app/output/figure.svg` and `/app/output/result.json`, and prints a JSON summary to stdout. Exit code 0 means both outputs were written (`status` may be `success` or `partial`).
 
-## Check (one quick read, then stop)
+3. **Verify against `output_contract` and finish**:
+   - Read `/app/output/result.json` and check `status`, `warnings`, `target_cycles.missing`, `config_unrecognized_keys`, and every key listed in `/input/case.json`'s `output_contract`.
+   - `partial` with nulls/warnings is deliberate when data are missing or a config value is unsupported — never fabricate missing curves or override configured calculation definitions.
+   - If the case asks for extra `result.json` field names, specific summary numbers, or different output paths not already mapped, update `/app/output/result.json` from the measured numbers in `per_cycle` / `retention` / `config_resolved`, or copy `/skills/weekly-skill/plot_cycles.py` to `/app/work/plot_cycles.py` for a minimal adaptation and re-run into `/app/output`.
+   - If the case explicitly requests `figure.png`, convert `/app/output/figure.svg` using `rsvg-convert`, `cairosvg`, or `inkscape` if installed; if none is available, record that limitation honestly.
+   - Finish with `ls -la /app/output` and confirm `figure.svg` and `result.json` exist and are non-empty.
 
-1. The script writes `figure.svg` and `result.json` into `<output_dir>`. Exit code 0 means both were written.
-2. Open `result.json` and read `status`, `warnings`, `target_cycles.missing` and `config_unrecognized_keys`.
-   - `success`: deliver as is.
-   - `partial`: still deliver as is. The nulls and warnings are deliberate (missing data or an unrecognized config value); do not fill them in.
-   - `failed` or exit code 1: report the `error` text. Do not hand-make a figure or result.json.
-3. If the task requires the files somewhere else or under other names, copy them there; do not edit their content.
+## What `plot_cycles.py` guarantees
 
-## What the script guarantees
-
-- Step identification: explicit step/state text (Chg/DChg/Rest, CC/CV, 充/放/静置) wins over the current sign; cycle numbers are taken from the record (labels such as "Cycle 3" or "第3圈" are read as 3, never renumbered); cycles are inferred at discharge-to-charge transitions only when no cycle column exists (recorded as a warning).
-- Units: voltage → V, current → mA, capacity → mAh; specific capacity (mAh g⁻¹) = capacity ÷ active mass converted from the config unit (mg/g). Columns that are already specific are not divided again.
-- Config is obeyed literally: target cycles, retention reference cycle, capacity type (charge or discharge branch, and specific mAh g⁻¹ or absolute mAh basis; used for both the cycle curve and retention), coulombic-efficiency definition (discharge/charge or charge/discharge, same-cycle or next-cycle pairing) and figure width (mm/cm/in).
-- A config value that is present but not understood is never replaced by a default: the affected metric becomes null, a warning is written and status becomes `partial`. Defaults are used only for absent keys and are recorded in `config_resolved`.
-- Missing data is never invented: a missing branch or cycle gives null with a reason, curves break at gaps, and a missing target cycle is listed and labelled "(no data)" in the legend.
-- `figure.svg`: panel (a) voltage vs capacity for the target cycles; panel (b) selected capacity vs cycle number with coulombic efficiency on a real right axis and a retention annotation. All text stays editable `<text>`.
-- `result.json`: `case_id`, `status`, every field named in the config's `output_contract`, input hashes, column mapping, resolved config, per-cycle capacities/CE/retention, output file hashes, warnings and limitations.
+- **Steps & cycles**: explicit step/state text (`Chg`/`DChg`/`Rest`, `CC`/`CV`, `充`/`放`/`静置`) wins over current sign; BioLogic numeric `mode` is not treated as charge/discharge direction; recorded cycle numbers are preserved (decorated labels like `Cycle 3` or `第3圈` parse as `3`); cycles are inferred at discharge-to-charge transitions only when no cycle column exists (logged in `warnings`).
+- **Units & mass**: voltage → V, current → mA, capacity → mAh; specific capacity (`mAh g⁻¹`) divides absolute mAh by configured active mass in grams (`mg`/`g`/`kg`/`µg`); already-specific columns are never divided again.
+- **Strict config compliance**: honors target cycles, retention reference cycle (integer, `first`, or `max`), capacity type (charge/discharge branch and specific/absolute basis, driving both the cycle curve and retention), coulombic-efficiency definition (`discharge/charge` or `charge/discharge`, same-cycle or `n+1` next-cycle pairing), and target figure width (`mm`/`cm`/`in`). An explicit but unrecognized definition is never silently replaced with a default: affected metrics become `null`, a warning is recorded, and `status` becomes `partial`.
+- **Missing data**: never fabricated; missing branches or cycles are `null`, panel (b) polylines break across gaps while showing markers at every observed point, and missing target cycles are labelled `(no data)` in the panel (a) legend.
+- **Outputs**: `figure.svg` has panel (a) voltage vs capacity for target cycles and panel (b) selected capacity vs integer cycle number with CE on a real right axis and retention annotation, all as editable `<text>`. `result.json` records `case_id`, `status`, `output_contract` fields, input SHA-256s, column mapping, resolved config, per-cycle metrics, output SHA-256s, warnings, and limitations.
 
 ## Limits
 
-- One cell per CSV; vendor exports with extra header lines, Chinese headers, GB18030 encoding and common column-name variants are supported, private binary formats (for example .ndax) are not.
-- Capacity-counter decreases are treated as resets and flagged; the script cannot tell a reset from noise.
-- Areal or volumetric capacity is not supported and is reported as unsupported.
+- Single cell per CSV; supports UTF-8/GB18030, vendor preambles (Neware/LAND/Arbin/BioLogic/Chinese headers), ragged rows, counter resets, and current integration; does not read binary instrument files (`.ndax`).
+- Decreases in a generic capacity counter are treated as resets with a warning; noise cannot be distinguished from a reset. Areal/volumetric capacity is unsupported and reported as such.

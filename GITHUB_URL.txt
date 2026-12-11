@@ -1,2 +1,2 @@
-https://github.com/hangphuong3076-sudo/S02-battery-skill
+https://github.com/hangphuong3076-sudo/S02-battery-skill/tree/batt/plot-cycles-v2
 SKILL.md

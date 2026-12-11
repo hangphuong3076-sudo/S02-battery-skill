@@ -56,6 +56,13 @@ def build(destination):
             shutil.copyfile(str(source), str(output))
             copied.append(output)
 
+        # Also place a standalone copy at scripts/plot_cycles.py for evaluators/agents
+        # that invoke scripts/plot_cycles.py directly.
+        scripts_copy = target / "scripts" / "plot_cycles.py"
+        scripts_copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(str(root / "plot_cycles.py"), str(scripts_copy))
+        copied.append(scripts_copy)
+
         files = []
         total_bytes = 0
         for current, directories, names in os.walk(str(target), followlinks=False):
