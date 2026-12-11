@@ -1295,6 +1295,29 @@ def _bounds(values, default=(0.0, 1.0), include_zero=False):
     return low - pad, high + pad
 
 
+def _ce_axis_bounds(values):
+    usable = [value for value in values if value is not None and math.isfinite(value)]
+    if not usable:
+        return 0.0, 100.0
+    data_low = min(usable)
+    data_high = max(usable)
+    span = max(data_high - data_low, abs(data_low), abs(data_high), 1.0)
+    step = _nice_step(span, 5)
+    margin = max(span * 0.05, step * 0.5)
+    low = math.floor((data_low - margin) / step) * step if data_low < 0 else 0.0
+    high = math.ceil((data_high + margin) / step) * step
+    if high <= data_high:
+        high += step
+    return low, high
+
+
+def _integer_cycle_ticks(low, high, target=6):
+    step = max(1, int(math.ceil(_nice_step(high - low, target) - 1e-12)))
+    first = int(math.ceil(low / step) * step)
+    last = int(math.floor(high / step) * step)
+    return list(range(first, last + 1, step))
+
+
 def _map_x(value, low, high, left, right):
     if high == low:
         return (left + right) * 0.5
@@ -1351,6 +1374,26 @@ def _segments_for_branch(points):
             segments.append([])
         segments[-1].append(point)
     return [segment for segment in segments if segment]
+
+
+def _cycle_legend_rows(targets, branch_series, available_width):
+    rows = []
+    row = []
+    offset = 0.0
+    for index, cycle in enumerate(targets):
+        has_data = any(_segments_for_branch(branch_series.get((cycle, branch), []))
+                       for branch in ("charge", "discharge"))
+        label = "Cycle {}".format(cycle) if has_data else "Cycle {} (no data)".format(cycle)
+        item_width = 7.0 + len(label) * 1.15
+        if row and offset + item_width > available_width:
+            rows.append(row)
+            row = []
+            offset = 0.0
+        row.append({"index": index, "cycle": cycle, "label": label, "x": offset})
+        offset += item_width + 2.0
+    if row:
+        rows.append(row)
+    return rows
 
 
 def _segment_metric(points, key, cycle_key=None):
@@ -1411,21 +1454,21 @@ def _cycle_x(cycle, index):
 
 def _render_svg(analysis, case_id):
     width = analysis["width_mm"]
-    height = width * 1.45
     per_cycle = analysis["per_cycle"]
     targets = analysis["target_cycles"]["requested"] or []
-    cycle_ids = analysis["cycle_ids"]
     left, right = 15.0, width - 13.0
     plot_width = max(right - left, 15.0)
-    top1, bottom1 = 16.0, height * 0.46 - 7.0
-    top2, bottom2 = height * 0.54 + 4.0, height - 17.0
+    legend_rows = _cycle_legend_rows(targets, analysis["branch_series"], plot_width - 3.0)
+    top1 = 15.0 + len(legend_rows) * 4.2
+    bottom1 = top1 + max(24.0, width * 0.36)
+    top2 = bottom1 + 21.0
+    bottom2 = top2 + max(22.0, width * 0.30)
+    height = bottom2 + 12.0
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<svg xmlns="http://www.w3.org/2000/svg" width="{:.3f}mm" height="{:.3f}mm" viewBox="0 0 {:.3f} {:.3f}">'.format(
             width, height, width, height),
-        '<g font-family="Arial, Helvetica, DejaVu Sans, sans-serif" fill="#20252b" stroke="none">',
-        _text(width / 2, 5.5, str(case_id), 8),
-        '</g>',
+        '<title>{}</title>'.format(html.escape(str(case_id))),
     ]
     # Panel (a): measured voltage-capacity branches.
     panel_a_values = []
@@ -1437,8 +1480,19 @@ def _render_svg(analysis, case_id):
                 panel_a_voltage.extend(point["voltage"] for point in segment)
     x_low, x_high = _bounds(panel_a_values, (0.0, 1.0), include_zero=True)
     y_low, y_high = _bounds(panel_a_voltage, (0.0, 1.0))
-    parts.append('<g id="panel-a" font-family="Arial, Helvetica, DejaVu Sans, sans-serif" fill="#20252b">')
-    parts.append(_text(left, top1 - 5, "(a) Voltage versus capacity", 8, "start"))
+    parts.append('<g id="panel-a" data-plot-top="{:.3f}" data-plot-bottom="{:.3f}" font-family="Arial, Helvetica, DejaVu Sans, sans-serif" fill="#20252b">'.format(
+        top1, bottom1))
+    parts.append(_text(left, 7.5, "(a) Voltage versus capacity", 8, "start"))
+    parts.append('<g id="legend-panel-a">')
+    for row_index, row in enumerate(legend_rows):
+        legend_y = 11.5 + row_index * 4.2
+        for item in row:
+            color = COLORS[item["index"] % len(COLORS)]
+            legend_x = left + 1.5 + item["x"]
+            parts.append(_line(legend_x, legend_y, legend_x + 4.0, legend_y,
+                               'stroke="{}" stroke-width="0.5"'.format(color)))
+            parts.append(_text(legend_x + 5.0, legend_y + 1.2, item["label"], 6, "start"))
+    parts.append("</g>")
     parts.append(_line(left, top1, left, bottom1, 'stroke="#222" stroke-width="0.25"'))
     parts.append(_line(left, bottom1, right, bottom1, 'stroke="#222" stroke-width="0.25"'))
     for tick in _ticks(x_low, x_high):
@@ -1452,20 +1506,6 @@ def _render_svg(analysis, case_id):
     panel_a_label = "Specific capacity (mAh g⁻¹)" if analysis["capacity_unit"] == "mAh g⁻¹" else "Capacity (mAh)"
     parts.append(_text((left + right) / 2, bottom1 + 9.0, panel_a_label, 7))
     parts.append(_text(4.2, (top1 + bottom1) / 2, "Voltage (V)", 7, extra=' transform="rotate(-90 4.2 {:.3f})"'.format((top1 + bottom1) / 2)))
-    legend_y = top1 + 1.5
-    legend_x = left + 2.0
-    for index, cycle in enumerate(targets):
-        color = COLORS[index % len(COLORS)]
-        has_data = any(_segments_for_branch(analysis["branch_series"].get((cycle, branch), []))
-                       for branch in ("charge", "discharge"))
-        label = "Cycle {}".format(cycle) if has_data else "Cycle {} (no data)".format(cycle)
-        parts.append(_line(legend_x, legend_y, legend_x + 4.0, legend_y,
-                           'stroke="{}" stroke-width="0.5"'.format(color)))
-        parts.append(_text(legend_x + 5.0, legend_y + 1.2, label, 6, "start"))
-        legend_x += min(27.0, 8.0 + len(label) * 1.55)
-        if legend_x > right - 20:
-            legend_x = left + 2.0
-            legend_y += 4.0
     for index, cycle in enumerate(targets):
         color = COLORS[index % len(COLORS)]
         for branch in ("charge", "discharge"):
@@ -1483,7 +1523,8 @@ def _render_svg(analysis, case_id):
     parts.append("</g>")
 
     # Panel (b): selected cycle capacity and CE on independent axes.
-    parts.append('<g id="panel-b" font-family="Arial, Helvetica, DejaVu Sans, sans-serif" fill="#20252b">')
+    parts.append('<g id="panel-b" data-plot-top="{:.3f}" data-plot-bottom="{:.3f}" font-family="Arial, Helvetica, DejaVu Sans, sans-serif" fill="#20252b">'.format(
+        top2, bottom2))
     parts.append(_text(left, top2 - 5, "(b) Capacity retention and coulombic efficiency", 8, "start"))
     parts.append(_line(left, top2, left, bottom2, 'stroke="#222" stroke-width="0.25"'))
     parts.append(_line(left, bottom2, right, bottom2, 'stroke="#222" stroke-width="0.25"'))
@@ -1495,24 +1536,26 @@ def _render_svg(analysis, case_id):
                              "ce": item["coulombic_efficiency_percent"]})
     numeric_x = [point["x"] for point in cycle_points]
     if numeric_x:
-        x2_low, x2_high = min(numeric_x), max(numeric_x)
-        if x2_low == x2_high:
-            x2_low -= 0.5
-            x2_high += 0.5
+        data_x_low, data_x_high = min(numeric_x), max(numeric_x)
+        if data_x_low == data_x_high and abs(data_x_low - round(data_x_low)) < 1e-9:
+            x2_low, x2_high = data_x_low - 0.5, data_x_high + 0.5
+        else:
+            x2_low, x2_high = math.floor(data_x_low) - 0.5, math.ceil(data_x_high) + 0.5
+            if x2_low == x2_high:
+                x2_low -= 0.5
+                x2_high += 0.5
     else:
         x2_low, x2_high = 0.5, 1.5
     capacity_values = [point["capacity"] for point in cycle_points]
     cap_low, cap_high = _bounds(capacity_values, (0.0, 1.0), include_zero=True)
     ce_values = [point["ce"] for point in cycle_points]
-    ce_low, ce_high = _bounds(ce_values, (0.0, 100.0), include_zero=True)
-    if ce_low < 0:
-        ce_low = 0.0
-    if ce_high <= 0:
-        ce_high = 100.0
-    for tick in _ticks(x2_low, x2_high):
+    ce_low, ce_high = _ce_axis_bounds(ce_values)
+    parts.append('<g id="axis-cycle-ticks">')
+    for tick in _integer_cycle_ticks(x2_low, x2_high):
         x = _map_x(tick, x2_low, x2_high, left, right)
         parts.append(_line(x, bottom2, x, bottom2 - 1.3, 'stroke="#222" stroke-width="0.22"'))
-        parts.append(_text(x, bottom2 + 3.8, _fmt(tick), 6))
+        parts.append(_text(x, bottom2 + 3.8, str(tick), 6))
+    parts.append("</g>")
     for tick in _ticks(cap_low, cap_high):
         y = _map_y(tick, cap_low, cap_high, top2, bottom2)
         parts.append(_line(left, y, left + 1.3, y, 'stroke="#222" stroke-width="0.22"'))
@@ -1547,14 +1590,33 @@ def _render_svg(analysis, case_id):
         mapped = [(_map_x(x, x2_low, x2_high, left, right), _map_y(y, cap_low, cap_high, top2, bottom2))
                   for x, y in segment]
         parts.append(_polyline(mapped, "#2878b5", 0.45))
+    for point in cycle_points:
+        if point["capacity"] is None:
+            continue
+        marker_x = _map_x(point["x"], x2_low, x2_high, left, right)
+        marker_y = _map_y(point["capacity"], cap_low, cap_high, top2, bottom2)
+        parts.append('<circle cx="{:.3f}" cy="{:.3f}" r="1.0" fill="#2878b5" stroke="#2878b5" stroke-width="0.25" data-cycle="{}" data-value="{:.12g}" />'.format(
+            marker_x, marker_y, html.escape(str(point["cycle"]), quote=True), point["capacity"]))
     parts.append("</g>")
     ce_segments = _segment_metric(cycle_points, "ce", "cycle")
-    parts.append('<g id="series-ce" data-cycle="all" data-branch="{}" data-quantity="coulombic_efficiency" data-unit="%">'.format(
-        html.escape(definition, quote=True)))
+    parts.append('<g id="series-ce" data-cycle="all" data-branch="{}" data-quantity="coulombic_efficiency" data-unit="%" data-axis-min="{:.12g}" data-axis-max="{:.12g}">'.format(
+        html.escape(definition, quote=True), ce_low, ce_high))
     for segment in ce_segments:
         mapped = [(_map_x(x, x2_low, x2_high, left, right), _map_y(y, ce_low, ce_high, top2, bottom2))
                   for x, y in segment]
         parts.append(_polyline(mapped, "#d9534f", 0.45))
+    for point in cycle_points:
+        if point["ce"] is None:
+            continue
+        marker_x = _map_x(point["x"], x2_low, x2_high, left, right)
+        marker_y = _map_y(point["ce"], ce_low, ce_high, top2, bottom2)
+        marker_size = 1.15
+        triangle_points = "{:.3f},{:.3f} {:.3f},{:.3f} {:.3f},{:.3f}".format(
+            marker_x, marker_y - marker_size,
+            marker_x - marker_size, marker_y + marker_size * 0.8,
+            marker_x + marker_size, marker_y + marker_size * 0.8)
+        parts.append('<polygon points="{}" fill="#ffffff" stroke="#d9534f" stroke-width="0.4" data-cycle="{}" data-value="{:.12g}" />'.format(
+            triangle_points, html.escape(str(point["cycle"]), quote=True), point["ce"]))
     parts.append("</g>")
     last_retention = analysis["retention"]["last_retention_percent"]
     if last_retention:

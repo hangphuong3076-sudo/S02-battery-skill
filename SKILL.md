@@ -29,9 +29,9 @@ python3 "<directory of this SKILL.md>/plot_cycles.py" <data.csv> <config.json> <
 
 ## What the script guarantees
 
-- Step identification: explicit step/state text (Chg/DChg/Rest, CC/CV, 充/放/静置) wins over the current sign; cycle numbers are kept as recorded; cycles are inferred at discharge-to-charge transitions only when no cycle column exists (recorded as a warning).
+- Step identification: explicit step/state text (Chg/DChg/Rest, CC/CV, 充/放/静置) wins over the current sign; cycle numbers are taken from the record (labels such as "Cycle 3" or "第3圈" are read as 3, never renumbered); cycles are inferred at discharge-to-charge transitions only when no cycle column exists (recorded as a warning).
 - Units: voltage → V, current → mA, capacity → mAh; specific capacity (mAh g⁻¹) = capacity ÷ active mass converted from the config unit (mg/g). Columns that are already specific are not divided again.
-- Config is obeyed literally: target cycles, retention reference cycle, capacity type (charge or discharge, used for both the cycle curve and retention), coulombic-efficiency definition (discharge/charge or charge/discharge, same-cycle or next-cycle pairing) and figure width (mm/cm/in).
+- Config is obeyed literally: target cycles, retention reference cycle, capacity type (charge or discharge branch, and specific mAh g⁻¹ or absolute mAh basis; used for both the cycle curve and retention), coulombic-efficiency definition (discharge/charge or charge/discharge, same-cycle or next-cycle pairing) and figure width (mm/cm/in).
 - A config value that is present but not understood is never replaced by a default: the affected metric becomes null, a warning is written and status becomes `partial`. Defaults are used only for absent keys and are recorded in `config_resolved`.
 - Missing data is never invented: a missing branch or cycle gives null with a reason, curves break at gaps, and a missing target cycle is listed and labelled "(no data)" in the legend.
 - `figure.svg`: panel (a) voltage vs capacity for the target cycles; panel (b) selected capacity vs cycle number with coulombic efficiency on a real right axis and a retention annotation. All text stays editable `<text>`.

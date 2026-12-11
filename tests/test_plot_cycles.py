@@ -136,6 +136,43 @@ class PlotCyclesTests(unittest.TestCase):
         self.assertTrue(all(node.tag == SVG_NS + "text" for node in svg.iter() if node.tag.endswith("text")))
         for node in svg.iter(SVG_NS + "text"):
             self.assertGreaterEqual(float(node.attrib["font-size"]), 6 * 25.4 / 72.0 - 0.001)
+        self.assertEqual(svg.find(SVG_NS + "title").text, result["case_id"])
+        self.assertFalse(any(node.text == result["case_id"] for node in svg.iter(SVG_NS + "text")))
+        self.assertLess(float(svg.attrib["height"][:-2]), 89.0 * 1.35)
+        panel_a = svg.find(".//*[@id='panel-a']")
+        plot_top = float(panel_a.attrib["data-plot-top"])
+        legend = svg.find(".//*[@id='legend-panel-a']")
+        for node in legend:
+            coordinates = ([float(node.attrib["y1"]), float(node.attrib["y2"])]
+                           if node.tag == SVG_NS + "line" else [float(node.attrib["y"])])
+            self.assertTrue(all(value < plot_top for value in coordinates))
+        ticks = [int(node.text) for node in svg.find(".//*[@id='axis-cycle-ticks']").iter(SVG_NS + "text")]
+        self.assertTrue(ticks)
+        self.assertEqual(ticks, [1, 2, 3])
+        capacity_group = svg.find(".//*[@id='series-capacity']")
+        capacity_markers = capacity_group.findall(SVG_NS + "circle")
+        self.assertEqual(len(capacity_markers), 3)
+        for marker, item in zip(capacity_markers, result["per_cycle"]):
+            self.assertEqual(marker.attrib["data-cycle"], str(item["cycle"]))
+            self.assertAlmostEqual(float(marker.attrib["data-value"]), item["selected_capacity"])
+        ce_group = svg.find(".//*[@id='series-ce']")
+        ce_markers = ce_group.findall(SVG_NS + "polygon")
+        self.assertEqual(len(ce_markers), 2)
+        for marker in ce_markers:
+            self.assertIn("data-cycle", marker.attrib)
+            self.assertIn("data-value", marker.attrib)
+            self.assertEqual(marker.attrib["fill"], "#ffffff")
+            item = next(item for item in result["per_cycle"]
+                        if str(item["cycle"]) == marker.attrib["data-cycle"])
+            self.assertAlmostEqual(float(marker.attrib["data-value"]),
+                                   item["coulombic_efficiency_percent"])
+        self.assertEqual(ce_group.attrib["data-axis-min"], "0")
+        self.assertGreater(float(ce_group.attrib["data-axis-max"]),
+                           max(item["coulombic_efficiency_percent"] for item in result["per_cycle"]
+                               if item["coulombic_efficiency_percent"] is not None))
+        negative_ce_bounds = plot_cycles._ce_axis_bounds([-20.0, -10.0])
+        self.assertLess(negative_ce_bounds[0], 0)
+        self.assertGreater(negative_ce_bounds[1], -10.0)
 
     def test_specific_columns_need_no_mass_and_width_inches_are_converted(self):
         self.write_csv(
@@ -541,8 +578,37 @@ class PlotCyclesTests(unittest.TestCase):
         svg = ET.parse(str(Path(output, "figure.svg"))).getroot()
         capacity_group = svg.find(".//*[@id='series-capacity']")
         self.assertEqual(len(capacity_group.findall(SVG_NS + "polyline")), 2)
+        capacity_markers = capacity_group.findall(SVG_NS + "circle")
+        self.assertEqual([marker.attrib["data-cycle"] for marker in capacity_markers], ["1", "3"])
+        self.assertTrue(all(float(marker.attrib["r"]) > 0 for marker in capacity_markers))
+        self.assertTrue(all("data-value" in marker.attrib for marker in capacity_markers))
+        self.assertEqual(len(svg.find(".//*[@id='series-ce']").findall(SVG_NS + "polygon")), 2)
         labels = [node.text or "" for node in svg.iter(SVG_NS + "text")]
         self.assertIn("Cycle 2 (no data)", labels)
+        tick_labels = [int(node.text) for node in svg.find(".//*[@id='axis-cycle-ticks']").iter(SVG_NS + "text")]
+        self.assertTrue(tick_labels)
+        self.assertTrue(all(isinstance(tick, int) for tick in tick_labels))
+
+    def test_many_cycle_ticks_use_integer_steps(self):
+        header = ["Cycle Index", "Step Index", "Step Type", "Time (s)", "Voltage (V)",
+                  "Current (mA)", "Charge Capacity (mAh)", "Discharge Capacity (mAh)"]
+        rows = []
+        for cycle in range(1, 31):
+            rows.extend([
+                [cycle, 1, "charge", 0, 3.0, 1, 0, 0],
+                [cycle, 1, "charge", 60, 4.0, 1, 2.0, 0],
+                [cycle, 2, "discharge", 0, 4.0, -1, 2.0, 0],
+                [cycle, 2, "discharge", 60, 3.0, -1, 2.0, 1.8],
+            ])
+        self.write_csv(header, rows)
+        code, result, output = self.run_case(self.base_config(target_cycles=[1]))
+        self.assertEqual(code, 0)
+        svg = ET.parse(str(Path(output, "figure.svg"))).getroot()
+        ticks = [int(node.text) for node in svg.find(".//*[@id='axis-cycle-ticks']").iter(SVG_NS + "text")]
+        self.assertGreater(len(ticks), 1)
+        self.assertGreater(ticks[1] - ticks[0], 1)
+        self.assertTrue(all(right - left == ticks[1] - ticks[0]
+                            for left, right in zip(ticks, ticks[1:])))
 
     def test_svg_downsamples_long_segments_with_endpoints(self):
         rows = [[1, "charge", 3.0 + (index % 40) / 100.0, index] for index in range(1000)]
