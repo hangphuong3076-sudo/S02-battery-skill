@@ -98,7 +98,9 @@ class PlotCyclesTests(unittest.TestCase):
         self.assertEqual(result["config_resolved"]["active_mass_g"]["source"], "config")
         self.assertEqual(result["config_resolved"]["target_cycles"]["value"], [1, 3, 99])
         self.assertEqual(result["config_resolved"]["retention_reference"]["value"], "max")
-        self.assertEqual(result["config_resolved"]["capacity_type"]["value"], "charge")
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "charge", "basis": "specific"})
+        self.assertEqual(result["config_resolved"]["capacity_type"]["basis_source"], "default")
         self.assertEqual(result["config_resolved"]["ce_definition"]["value"], "discharge/charge")
         self.assertEqual(result["config_resolved"]["ce_pairing"]["value"]["partner"], "next")
         self.assertEqual(result["config_resolved"]["figure_width_mm"]["value"], 89)
@@ -132,6 +134,8 @@ class PlotCyclesTests(unittest.TestCase):
         self.assertTrue(any("Coulombic efficiency (%)" in label for label in labels))
         self.assertTrue(any(label.startswith("Retention at cycle 3: 80.0%") for label in labels))
         self.assertTrue(all(node.tag == SVG_NS + "text" for node in svg.iter() if node.tag.endswith("text")))
+        for node in svg.iter(SVG_NS + "text"):
+            self.assertGreaterEqual(float(node.attrib["font-size"]), 6 * 25.4 / 72.0 - 0.001)
 
     def test_specific_columns_need_no_mass_and_width_inches_are_converted(self):
         self.write_csv(
@@ -164,14 +168,15 @@ class PlotCyclesTests(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["target_cycles"]["requested"], [1, 2, 3])
         self.assertEqual(result["retention"]["reference_cycle"], 1)
-        self.assertEqual(result["config_resolved"]["capacity_type"]["value"], "discharge")
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "discharge", "basis": "specific"})
         self.assertEqual(result["config_resolved"]["ce_definition"]["value"], "discharge/charge")
         self.assertEqual(result["config_resolved"]["figure_width_mm"]["value"], 89)
 
     def test_reverse_ce_definition(self):
         self.write_standard(cycles=(1,))
         config = self.base_config(target_cycles=[1], coulombic_efficiency="charge/discharge")
-        code, result, unused_output = self.run_case(config)
+        code, result, output = self.run_case(config)
         self.assertEqual(code, 0)
         self.assertAlmostEqual(result["per_cycle"][0]["coulombic_efficiency_percent"], 100.0 * 2.0 / 1.8)
 
@@ -179,7 +184,7 @@ class PlotCyclesTests(unittest.TestCase):
         self.write_standard()
         config = self.base_config(capacity_type="discharge", retention_reference=2,
                                  target_cycles="1,2,3", figure_width={"value": 89, "unit": "mm"})
-        code, result, unused_output = self.run_case(config)
+        code, result, output = self.run_case(config)
         self.assertEqual(code, 0)
         self.assertEqual(result["retention"]["reference_cycle"], 2)
         self.assertAlmostEqual(result["per_cycle"][0]["selected_capacity"], 180.0)
@@ -196,10 +201,205 @@ class PlotCyclesTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertIsNone(result["config_resolved"]["ce_definition"]["value"])
         self.assertEqual(result["config_resolved"]["ce_definition"]["source"], "unrecognized")
-        self.assertIsNone(result["config_resolved"]["capacity_type"]["value"])
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "discharge", "basis": None})
+        self.assertEqual(result["config_resolved"]["capacity_type"]["source"], "unrecognized")
         self.assertTrue(all(item["coulombic_efficiency_percent"] is None for item in result["per_cycle"]))
         self.assertTrue(all(item["selected_capacity"] is None for item in result["per_cycle"]))
         self.assertIsNone(result["retention"]["last_retention_percent"])
+
+    def test_fuzzy_english_keys_and_nested_case_id(self):
+        self.write_standard()
+        config = {
+            "metadata": {"case id": "nested-fuzzy-case"},
+            "loading_mass_g": 0.01,
+            "selected_cycle": "Cycle 1",
+            "battery_retention_ref_cycle": "Cycle-2",
+            "selected_capacity_mode": "charge absolute",
+            "ce_ratio": "Qd/Qc",
+            "plot_width_mm": 89,
+        }
+        code, result, output = self.run_case(config)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["case_id"], "nested-fuzzy-case")
+        self.assertEqual(result["target_cycles"]["requested"], [1])
+        self.assertEqual(result["retention"]["reference_cycle"], 2)
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "charge", "basis": "absolute"})
+        self.assertEqual(result["config_resolved"]["capacity_type"]["branch_source"], "config")
+        self.assertEqual(result["config_resolved"]["capacity_type"]["basis_source"], "config")
+        self.assertAlmostEqual(result["per_cycle"][0]["selected_capacity"], 2.0)
+        self.assertEqual(result["per_cycle"][0]["selected_capacity_unit"], "mAh")
+        self.assertAlmostEqual(result["retention"]["reference_capacity"], 1.8)
+        labels = [node.text or "" for node in ET.parse(str(Path(output, "figure.svg"))).getroot().iter(SVG_NS + "text")]
+        self.assertIn("Charge capacity (mAh)", labels)
+
+    def test_chinese_config_keys_and_basis_only_default_branch(self):
+        self.write_standard()
+        config = {
+            "metadata": {"caseId": "中文-case"},
+            "活性质量": {"value": 10, "unit": "mg"},
+            "目标循环": "cycle 1",
+            "保持率基准": "第1圈",
+            "容量类型": "比容量",
+            "效率定义": "放/充",
+            "图宽度": {"value": 89, "unit": "mm"},
+        }
+        code, result, output = self.run_case(config)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["case_id"], "中文-case")
+        self.assertEqual(result["target_cycles"]["requested"], [1])
+        self.assertEqual(result["retention"]["reference_cycle"], 1)
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "discharge", "basis": "specific"})
+        self.assertEqual(result["config_resolved"]["capacity_type"]["branch_source"], "default")
+        self.assertEqual(result["config_resolved"]["capacity_type"]["basis_source"], "config")
+        self.assertAlmostEqual(result["per_cycle"][0]["selected_capacity"], 180.0)
+        labels = [node.text or "" for node in ET.parse(str(Path(output, "figure.svg"))).getroot().iter(SVG_NS + "text")]
+        self.assertIn("Discharge specific capacity (mAh g⁻¹)", labels)
+
+    def test_cycle_labels_and_config_values_normalize_to_integers(self):
+        rows = cycle_rows()
+        cycle_labels = {1: "cycle 1", 2: "Cycle-2", 3: "cycle_3"}
+        for row in rows:
+            row[0] = cycle_labels[row[0]]
+        self.write_csv(
+            ["Cycle Index", "Step Index", "Step Type", "Time (s)", "Voltage (V)",
+             "Current (mA)", "Charge Capacity (mAh)", "Discharge Capacity (mAh)"],
+            rows,
+        )
+        config = self.base_config(target_cycles=["1st", "cycle 1", "2nd", "第3圈"],
+                                  retention_reference="第 2 循环")
+        code, result, unused_output = self.run_case(config)
+        self.assertEqual(code, 0)
+        self.assertEqual([item["cycle"] for item in result["per_cycle"]], [1, 2, 3])
+        self.assertEqual(result["target_cycles"]["requested"], [1, 2, 3])
+        self.assertEqual(result["retention"]["reference_cycle"], 2)
+
+        self.write_standard(cycles=(2, 3))
+        config = self.base_config(target_cycles=[2, 3], retention_reference="1st")
+        code, result, unused_output = self.run_case(config)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["config_resolved"]["retention_reference"]["value"], 1)
+        self.assertIsNone(result["retention"]["reference_cycle"])
+        self.assertTrue(any("no substitution" in warning for warning in result["warnings"]))
+
+    def test_capacity_basis_absolute_and_specific_missing_mass(self):
+        self.write_standard()
+        absolute = self.base_config(target_cycles=[1], capacity_type="absolute")
+        code, result, output = self.run_case(absolute)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "discharge", "basis": "absolute"})
+        self.assertEqual(result["config_resolved"]["capacity_type"]["branch_source"], "default")
+        self.assertAlmostEqual(result["per_cycle"][0]["selected_capacity"], 1.8)
+        self.assertEqual(result["per_cycle"][0]["selected_capacity_unit"], "mAh")
+        self.assertAlmostEqual(result["retention"]["reference_capacity"], 1.8)
+        labels = [node.text or "" for node in ET.parse(str(Path(output, "figure.svg"))).getroot().iter(SVG_NS + "text")]
+        self.assertIn("Discharge capacity (mAh)", labels)
+
+        short_branch = self.base_config(target_cycles=[1], capacity_type="dis specific")
+        code, result, unused_output = self.run_case(short_branch, outdir=self.root / "short-branch")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["config_resolved"]["capacity_type"]["branch_source"], "config")
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "discharge", "basis": "specific"})
+
+        specific = self.base_config(target_cycles=[1], capacity_type="specific")
+        specific.pop("active_mass")
+        code, result, unused_output = self.run_case(specific, outdir=self.root / "no-mass")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["config_resolved"]["capacity_type"]["value"],
+                         {"branch": "discharge", "basis": "specific"})
+        self.assertTrue(all(item["selected_capacity"] is None for item in result["per_cycle"]))
+        self.assertTrue(any("specific_capacity_requires_mass" in warning for warning in result["warnings"]))
+
+        unknown = self.base_config(target_cycles=[1], capacity_type="mystery")
+        code, result, unused_output = self.run_case(unknown, outdir=self.root / "unknown-capacity")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["config_resolved"]["capacity_type"]["source"], "unrecognized")
+        self.assertTrue(all(item["selected_capacity"] is None for item in result["per_cycle"]))
+
+    def test_ce_short_forms_reverse_forms_and_structured_values(self):
+        self.write_standard(cycles=(1,))
+        definitions = (
+            ("Qd/Qc", "discharge/charge"),
+            ("Q_d/Q_c", "discharge/charge"),
+            ("Qdis/Qch", "discharge/charge"),
+            ("D/C", "discharge/charge"),
+            ("dis/ch", "discharge/charge"),
+            ("放/充", "discharge/charge"),
+            ("Qc/Qd", "charge/discharge"),
+            ("C/D", "charge/discharge"),
+            ("充/放", "charge/discharge"),
+        )
+        for definition, expected in definitions:
+            with self.subTest(definition=definition):
+                config = self.base_config(target_cycles=[1], coulombic_efficiency=definition)
+                code, result, unused_output = self.run_case(config)
+                self.assertEqual(code, 0)
+                self.assertEqual(result["config_resolved"]["ce_definition"]["value"], expected)
+        for definition in (
+                {"numerator": "charge", "denominator": "discharge"},
+                {"num": "charge", "den": "discharge"}):
+            with self.subTest(structured=definition):
+                structured = self.base_config(target_cycles=[1])
+                structured.pop("coulombic_efficiency")
+                structured["ce_definition"] = definition
+                code, result, unused_output = self.run_case(structured)
+                self.assertEqual(code, 0)
+                self.assertEqual(result["config_resolved"]["ce_definition"]["value"], "charge/discharge")
+                self.assertAlmostEqual(result["per_cycle"][0]["coulombic_efficiency_percent"],
+                                       100.0 * 2.0 / 1.8)
+
+    def test_output_contract_aliases_copy_existing_values(self):
+        self.write_standard()
+        aliases = {
+            "outputs": ["figure", "Figure SVG", "figuresvg", "svg", "figurepath",
+                        "editablesource", "artifacts", "files", "exports", "outputfiles"],
+            "per_cycle": ["metrics", "cyclemetrics", "cycles", "percycle", "data", "results", "cycledata"],
+            "limitations": ["notes", "limitations", "uncertainty", "caveats"],
+            "source": ["source", "provenance", "evidence", "source/provenance"],
+            "config_resolved": ["parameters", "config", "configuration", "resolvedconfig"],
+            "changes": ["changes", "modifications", "history", "revisions"],
+        }
+        contract_fields = [field for names in aliases.values() for field in names] + ["unknown_metric"]
+        config = self.base_config(target_cycles=[1],
+                                  output_contract={field: True for field in contract_fields})
+        code, result, unused_output = self.run_case(config)
+        self.assertEqual(code, 0)
+        for canonical, fields in aliases.items():
+            for field in fields:
+                with self.subTest(field=field):
+                    self.assertEqual(result[field], result[canonical])
+        self.assertIsNone(result["unknown_metric"])
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("unknown_metric", result["config_unrecognized_keys"])
+        self.assertTrue(any("unrecognized output_contract field: unknown_metric" in warning
+                            for warning in result["warnings"]))
+
+    def test_mapping_subdictionary_keys_are_not_config_fields_or_case_ids(self):
+        self.write_standard(cycles=(1,))
+        config = {
+            "massunit": 10,
+            "columns": {"target_cycle": "Cycle Index", "case_id": "not-a-case-id"},
+            "column_map": {"capacity_type": "Capacity"},
+            "column_roles": {"retention_reference": "Cycle"},
+            "units": {"mass": "mg", "figure_width": "mm", "ce_definition": "Qd/Qc"},
+            "column_units": {"target_cycles": "mAh"},
+            "output_contract": {"target_cycles": True},
+        }
+        code, result, unused_output = self.run_case(config)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["case_id"], "cycles")
+        self.assertEqual(result["config_resolved"]["active_mass_g"]["source"], "default")
+        self.assertEqual(result["config_resolved"]["target_cycles"]["source"], "default")
+        self.assertEqual(result["config_resolved"]["capacity_type"]["source"], "default")
+        self.assertEqual(result["config_resolved"]["retention_reference"]["source"], "default")
+        self.assertEqual(result["config_resolved"]["ce_definition"]["source"], "default")
+        self.assertEqual(result["config_resolved"]["figure_width_mm"]["source"], "default")
+        self.assertEqual(result["config_unrecognized_keys"], [])
 
     def test_neware_header_preamble_and_ragged_extra_cells(self):
         header = ["Cycle Index", "Step Index", "Step Type", "Time", "Voltage", "Current",

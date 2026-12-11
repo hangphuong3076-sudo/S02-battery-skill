@@ -1,43 +1,44 @@
 ---
-name: battery-plot
-description: Analyze battery cycling tables and export voltage-capacity, differential capacity, retention/efficiency and rate-performance figures with source-grounded units and machine-readable results.
+name: battery-cycle-plot
+description: Turn one battery cycling test record (CSV) plus a JSON plotting config into an accurate charge/discharge and cycle-performance figure (figure.svg) and result.json, computing specific capacity, retention and coulombic efficiency strictly by the config. Use for "电池充放电与循环性能作图" tasks.
 ---
 
-Inspect the actual supplied case, raw table and output_contract before choosing mappings or outputs. Identify instrument headers, encoding, units, state vocabulary, cycle boundaries, active mass and any explicit C-rate. Read metadata/preamble and representative beginning/end rows of charge and discharge; do not assume generic x/y are voltage/capacity (LAND x may be time). Resolve ambiguous columns explicitly.
+# Battery charge/discharge and cycle-performance plot
 
-The challenge's verified public manifest contains only environment (`/app`) and `resources: []`. It supplies no example cases, hidden schema, paper or original figures. The interface in [README.md](README.md) is a **local convention**, not evidence of official acceptance. Never hardcode case IDs, infer hidden requirements, fabricate required outputs, or claim paper/image agreement. Local smoke tests do not establish official success.
+All the work is done by one deterministic script that ships next to this file. Do not rewrite or re-implement it; run it, check its output, and report.
 
-Use [scripts/battery_plot.py](scripts/battery_plot.py) for compatible local cases:
+## Run
 
-```text
-python -B scripts/battery_plot.py --case path/to/case.json --output path/to/output
+```bash
+python3 "<directory of this SKILL.md>/plot_cycles.py" <data.csv> <config.json> <output_dir>
 ```
 
-Only numpy, pandas, matplotlib and the standard library are needed; no plugin, MCP, server or network dependency. Use the runtime interpreter/dependency paths assigned by the task. The script exports four real figures in PNG and SVG with editable SVG text, plus result.json containing the shared battery-analysis/v1 analysis. See README for supported contract keys and explicit column/unit mapping.
+- `<data.csv>`: the battery test record given by the task. `<config.json>`: the plotting/requirement JSON given by the task.
+- `<output_dir>`: the result directory the task names (for example `/app/output`). If the task names none, use `./output`.
+- Requirements: Python 3.8 or newer, standard library only. Nothing to install; do not pip install anything.
+- If `python3` is not found, use `python`. Run the command once per CSV/JSON pair.
 
-For a different actual-case interface, compare each requested file, field, dimension, DPI and label with the supported local interface. Adapt the parser/mapping/export in the permitted workspace to that actual contract, preserving its semantics; do not silently discard unfamiliar keys or fill unknown fields with placeholders. If the interface cannot be determined, report the precise missing information instead of inventing an API. Required empty/partial figures should state missing data and retain warnings; do not invent curves to fill them.
+## Check (one quick read, then stop)
 
-Operational SOP: input -> mapping -> calculation -> plotting -> independent acceptance -> delivery.
+1. The script writes `figure.svg` and `result.json` into `<output_dir>`. Exit code 0 means both were written.
+2. Open `result.json` and read `status`, `warnings`, `target_cycles.missing` and `config_unrecognized_keys`.
+   - `success`: deliver as is.
+   - `partial`: still deliver as is. The nulls and warnings are deliberate (missing data or an unrecognized config value); do not fill them in.
+   - `failed` or exit code 1: report the `error` text. Do not hand-make a figure or result.json.
+3. If the task requires the files somewhere else or under other names, copy them there; do not edit their content.
 
-1. Inventory the actual sample, plot, cycle/reference cycle, efficiency protocol, units, filenames, dimensions, DPI and JSON requirements; distinguish native support, a permitted small adaptation and missing information.
-2. Preserve the source and record encoding/header/delimiter and role mapping. Identify samples first: automatic sample/样品/Cell columns or explicit `sample` roles accept one nonempty sample only; multiple samples stop with a split-table error. Process each sample separately with its own evidenced mass.
-3. Confirm counter/reset semantics, absolute versus specific units and local branch coverage before computing. Partial data cannot establish full cycle life.
-4. Render only observed data and requested cycles. Keep rest, missing voltage/capacity and step boundaries in curves and derivative interpolation; capacity counters retain measured semantics independently of drawable segments. Default plot styling uses inward x/y ticks (`direction="in"`) and no background gridlines.
-5. Independently recalculate capacity, CE and retention from raw rows; inspect segment boundaries, units, real CE right-axis binding, filenames, dimensions, finite JSON and warnings. Focus checks on changed behavior.
-6. Deliver input hashes, mapping, parameters, command/exit code, dependency versions, artifacts and unverified limits. A successful calculation is not delivery until the actual contract is satisfied. After runner/mapping changes, repeat affected representative cases in three fresh processes and compare numeric/plot semantics, excluding SVG timestamps/IDs. Do not claim this repeat check unless run.
+## What the script guarantees
 
-Analysis rules:
+- Step identification: explicit step/state text (Chg/DChg/Rest, CC/CV, 充/放/静置) wins over the current sign; cycle numbers are kept as recorded; cycles are inferred at discharge-to-charge transitions only when no cycle column exists (recorded as a warning).
+- Units: voltage → V, current → mA, capacity → mAh; specific capacity (mAh g⁻¹) = capacity ÷ active mass converted from the config unit (mg/g). Columns that are already specific are not divided again.
+- Config is obeyed literally: target cycles, retention reference cycle, capacity type (charge or discharge, used for both the cycle curve and retention), coulombic-efficiency definition (discharge/charge or charge/discharge, same-cycle or next-cycle pairing) and figure width (mm/cm/in).
+- A config value that is present but not understood is never replaced by a default: the affected metric becomes null, a warning is written and status becomes `partial`. Defaults are used only for absent keys and are recorded in `config_resolved`.
+- Missing data is never invented: a missing branch or cycle gives null with a reason, curves break at gaps, and a missing target cycle is listed and labelled "(no data)" in the legend.
+- `figure.svg`: panel (a) voltage vs capacity for the target cycles; panel (b) selected capacity vs cycle number with coulombic efficiency on a real right axis and a retention annotation. All text stays editable `<text>`.
+- `result.json`: `case_id`, `status`, every field named in the config's `output_contract`, input hashes, column mapping, resolved config, per-cycle capacities/CE/retention, output file hashes, warnings and limitations.
 
-- Convert voltage to V and current to mA; normalize Ah to mAh. Convert absolute capacity to mAh g⁻¹ only with supplied positive active mass; preserve already specific data. Integration always starts in absolute mAh and requires its own mass conversion even when the other branch is already specific. Without mass, preserve a measured specific branch but set an unconvertible absolute branch and CE to null, omit that branch's curves and warn; otherwise retain absolute mAh. Never invent mass, electrode reference or C-rate.
-- Explicit charge/discharge/rest state wins over current sign. BioLogic numeric `mode` is control mode, not charging direction, and is not an automatic state alias; use signed current unless genuine state is supplied. Use independent charge/discharge columns when provided. Preserve acquisition order; infer cycles only at discharge-to-charge transitions when cycle IDs are absent, with a warning.
-- Accumulate observed capacity increments across resets; subtract a nonzero initial observed origin rather than assuming unseen charge. Every decrease in a generic counter is treated as a reset and emits a reset/ambiguity warning: noise can also cause decreases, so confirm cumulative-counter/reset semantics before using this result. Negative capacity counters are rejected with adaptation guidance; inspect a signed counter's actual meaning rather than applying an unverified sign flip. Separate cumulative columns use observed per-cycle max-minus-min. When capacity is absent, integrate absolute current trapezoidally within contiguous branches only. Missing branches are null, retained cycles may be partial, and observed endpoints alone do not prove completeness.
-- CE is 100 × discharge/charge without clipping. Retention defaults to the first positive discharge capacity; optional `reference_cycle` selects a positive observed discharge reference. Missing/nonpositive references yield null retention and an explicit warning. `efficiency_ratio` accepts only `discharge/charge`; other explicit protocols fail with adaptation guidance. Use an actual right axis for CE.
-- Select cycles 1, 2, 50, 100 by default, skip missing ones with warnings and never substitute. Assign ordered gradient colors, shared across the two branches of each cycle.
-- For dQ/dV, separate cycles, branches and contiguous acquisition segments, sort voltage, average Q at duplicate voltage, interpolate Q on the voltage grid **before** smoothing Q with an odd centered moving average and edge padding, then differentiate. Record actual grid/window/method parameters; keep discharge sign and warn on insufficient data. Defaults: 200 grid points, window 7.
-- Form contiguous rate stages from representative nonzero absolute current with 5% relative tolerance, preserving return stages. Label real mA values; show C only if explicitly supplied.
+## Limits
 
-Capacity analysis does not require voltage. Missing voltage produces `missing_voltage`, preserved capacity/retention/CE/rate summaries and empty required voltage/dQ plots. A table without any battery signal is rejected. Vendor preamble discovery uses supplied column names or unambiguous semantic headers, retaining encoding/delimiter and BioLogic header-count support; index-only mappings need recognizable headers or an explicit BioLogic header count.
-
-Before interpreting derivative peaks, read the bounded [scientific applicability notes and W5 sources](README.md#scientific-applicability). Fixed point count does not set a universal voltage resolution; smoothing alters edges, duplicate-voltage averaging compresses information, and sorting cannot repair a non-single-valued Q(V). Default cycles, gradient colors and CE right axis are project conventions, not universal journal mandates.
-
-Review result.json warnings, nulls, units, reference cycle and rate boundaries against the raw data. Confirm PNG/SVG files exist and axis labels match numerical units; check CE binds to the right axis, not merely a right-hand label. Validate only the focused tests authorized by the task. Do not upload, push or submit unless separately authorized.
+- One cell per CSV; vendor exports with extra header lines, Chinese headers, GB18030 encoding and common column-name variants are supported, private binary formats (for example .ndax) are not.
+- Capacity-counter decreases are treated as resets and flagged; the script cannot tell a reset from noise.
+- Areal or volumetric capacity is not supported and is reported as unsupported.

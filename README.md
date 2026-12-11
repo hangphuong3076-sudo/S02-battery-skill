@@ -15,8 +15,9 @@ No PNG is created.
 
 ## Configuration
 
-Keys are matched case-insensitively after punctuation is removed. Nested objects and
-numeric strings with units are accepted. Unit-bearing values may use
+Keys are matched case-insensitively by normalized token containment, including
+supported Chinese tokens. Nested objects and numeric strings with units are accepted.
+`case_id` may be nested. Unit-bearing values may use
 `{"value": 10, "unit": "mg"}`; the unit can also be supplied by a sibling `*_unit`
 key or a key suffix such as `_mg`, `_g`, `_mm`, `_in`, or `_cm`.
 
@@ -43,21 +44,27 @@ Supported configuration fields:
   Already-specific input columns are kept as measured.
 - **Target cycles:** `target_cycles`, `cycles`, `selected_cycles`, `plot_cycles`,
   `cycles_to_plot`, `highlight_cycles`, or `profile_cycles`. Accepts a list, integer,
-  or a comma-separated string. When omitted, selects the first observed cycle, cycle
-  2 if present, and the last complete cycle.
+  or a comma-separated string. Cycle values such as `cycle 1`, `Cycle-2`, `cycle_3`,
+  `第1圈`, and `1st` are normalized to cycle numbers. When omitted, selects the first
+  observed cycle, cycle 2 if present, and the last complete cycle.
 - **Retention reference:** `retention_reference`, `retention_base`,
   `retention_baseline`, `reference_cycle`, `retention_reference_cycle`, or
-  `baseline_cycle`. Accepts a cycle number, `first`/`1st`, or `max`/`maximum`/`peak`.
+  `baseline_cycle`. Accepts a cycle number (including decorated cycle strings such
+  as `1st`), `first`/`firstvalid`, or `max`/`maximum`/`peak`.
   The default is the first cycle with a valid selected capacity. An invalid explicit
   reference is not replaced with another cycle.
 - **Capacity type:** `capacity_type`, `capacity_kind`, `capacity_basis`,
-  `use_capacity`, or `selected_capacity`. Values containing charge or discharge
-  select that branch for the cycle-performance curve and retention. Areal and
-  volumetric capacities are unsupported.
+  `use_capacity`, or `selected_capacity`. Branch (`charge`/`discharge`) and basis
+  (`specific`/`absolute`) are parsed independently. A basis-only value defaults the
+  branch to discharge; a branch-only value defaults the basis based on the available
+  measurement and mass. Explicit specific basis is null rather than falling back to
+  mAh when absolute input cannot be converted. Areal and volumetric capacities are
+  unsupported.
 - **Coulombic efficiency:** `coulombic_efficiency`, `ce_definition`, `ce`,
   `coulombic_efficiency_definition`, `efficiency_definition`, or `efficiency`.
-  `discharge/charge`, `Q_dis/Q_chg`, and `discharge over charge` mean 100 ×
-  discharge ÷ charge. The reverse ratio is also supported. `n+1`, `next`, or
+  `discharge/charge`, `Q_dis/Q_chg`, `Qd/Qc`, `Qdis/Qch`, `D/C`, `dis/ch`, and
+  `放/充` mean 100 × discharge ÷ charge. The reverse ratio and structured
+  `{ "numerator": "...", "denominator": "..." }` values are also supported. `n+1`, `next`, or
   `following` pairs the numerator from cycle n with the denominator from cycle n+1
   (or the next observed cycle when cycle labels are non-numeric). Otherwise, pairing
   is within the same cycle. The default is
@@ -70,7 +77,9 @@ Supported configuration fields:
   column name to a unit. `columns`, `column_map`, or `column_roles` may map roles to
   column names or zero-based indexes. Unknown configuration fields are reported.
 - **Output contract:** an `output_contract` list or dictionary names top-level result
-  fields to include. Unknown fields are included as null and disclosed in warnings.
+  fields to include. Common aliases such as `figure`, `metrics`, `files`, `notes`,
+  `provenance`, and `parameters` map to existing result data while retaining the
+  contract's field name. Unknown fields are included as null and disclosed in warnings.
 
 When a recognized protocol key is present but unsupported, its metric is null rather
 than silently defaulted. Defaults are recorded in `config_resolved` and warnings.

@@ -31,19 +31,9 @@ ROLE_ALIASES = {
     "discharge_specific": ("dchgspeccap", "dischargespecificcapacity", "放电比容量"),
 }
 ROLE_NAMES = dict((alias, role) for role, aliases in ROLE_ALIASES.items() for alias in aliases)
-CONFIG_ALIASES = {
-    "mass": ("activemass", "activematerialmass", "massofactivematerial", "loadingmass"),
-    "target_cycles": ("targetcycles", "cycles", "selectedcycles", "plotcycles", "cyclestoplot",
-                      "highlightcycles", "profilecycles"),
-    "retention_reference": ("retentionreference", "retentionbase", "retentionbaseline",
-                            "referencecycle", "retentionreferencecycle", "baselinecycle"),
-    "capacity_type": ("capacitytype", "capacitykind", "capacitybasis", "usecapacity", "selectedcapacity"),
-    "ce_definition": ("coulombicefficiency", "cedefinition", "ce", "coulombicefficiencydefinition",
-                      "efficiencydefinition", "efficiency"),
-    "figure_width": ("figurewidth", "width", "targetwidth", "figwidth", "targetfigurewidth"),
-}
 MAP_KEYS = ("columns", "columnmap", "columnroles")
 UNIT_KEYS = ("units", "columnunits")
+CONFIG_MAP_KEYS = set(MAP_KEYS + UNIT_KEYS + ("outputcontract",))
 KNOWN_TOP_LEVEL = (
     "case_id", "status", "inputs", "column_mapping", "units", "config_resolved", "per_cycle",
     "target_cycles", "retention", "outputs", "source", "changes", "warnings", "limitations",
@@ -125,7 +115,16 @@ def _cycle_value(value):
         return None
     number = _number(text)
     if number is None:
-        return text
+        match = re.fullmatch(
+            r"(?:(?:cycle)\s*[-_\s]*|第\s*)?([+-]?(?:\d+(?:\.\d*)?|\.\d+))"
+            r"(?:\s*(?:st|nd|rd|th|圈|循环|cycle))?",
+            text, re.I,
+        )
+        if not match:
+            return text
+        number = _number(match.group(1))
+        if number is None:
+            return text
     if number.is_integer():
         return int(number)
     return number
@@ -179,17 +178,41 @@ def _walk_config(config):
     return entries
 
 
+def _inside_config_mapping(entry):
+    return any(_norm(part) in CONFIG_MAP_KEYS for part in entry["path"].split(".")[:-1])
+
+
+def _retention_config_key(normalized):
+    return (any(token in normalized for token in ("retention", "保持率", "baseline", "基准"))
+            or (any(token in normalized for token in ("reference", "ref"))
+                and any(token in normalized for token in ("cycle", "循环"))))
+
+
+def _matches_config_key(normalized, category):
+    if normalized.endswith("unit"):
+        return False
+    if category == "mass":
+        return "mass" in normalized or "质量" in normalized
+    if category == "retention_reference":
+        return _retention_config_key(normalized)
+    if category == "target_cycles":
+        return (any(token in normalized for token in ("cycle", "循环", "圈"))
+                and not _retention_config_key(normalized))
+    if category == "capacity_type":
+        return ((("capacity" in normalized or "容量" in normalized)
+                 and any(token in normalized for token in ("type", "kind", "basis", "mode", "use", "selected", "类型")))
+                or normalized == "容量类型")
+    if category == "ce_definition":
+        return (any(token in normalized for token in ("coulomb", "库仑", "efficiency", "效率"))
+                or normalized == "ce" or (normalized.startswith("ce") and len(normalized) <= 14))
+    if category == "figure_width":
+        return "width" in normalized or "宽" in normalized
+    return False
+
+
 def _find_config_entry(entries, category):
-    aliases = CONFIG_ALIASES[category]
     for entry in entries:
-        normalized = entry["norm"]
-        if category == "mass":
-            if "mass" in normalized and not normalized.endswith("unit"):
-                return entry
-        elif category == "figure_width":
-            if normalized in aliases or normalized.endswith(("widthmm", "widthcm", "widthin", "widthinch", "widthpt")):
-                return entry
-        elif normalized in aliases:
+        if not _inside_config_mapping(entry) and _matches_config_key(entry["norm"], category):
             return entry
     return None
 
@@ -241,7 +264,13 @@ def _parse_targets(entry):
     elif isinstance(value, (list, tuple)):
         items = list(value)
     elif isinstance(value, str):
-        items = re.split(r"[,;\s]+", value.strip())
+        whole_cycle = _cycle_value(value)
+        if isinstance(whole_cycle, (int, float)):
+            items = [value]
+        else:
+            items = re.split(r"[,;]+", value.strip())
+            if len(items) == 1:
+                items = re.split(r"\s+", value.strip())
     else:
         return []
     parsed = []
@@ -254,19 +283,45 @@ def _parse_targets(entry):
     return parsed
 
 
-def _parse_capacity_type(entry):
+def _parse_capacity_type(entry, default_basis):
     if entry is None:
-        return {"value": "discharge", "source": "default", "raw": None}
+        return {
+            "value": {"branch": "discharge", "basis": default_basis},
+            "source": "default",
+            "raw": None,
+            "branch_source": "default",
+            "basis_source": "default",
+        }
     raw = _config_raw(entry)
-    text = str(_config_value(entry) or "").casefold()
-    normalized = _norm(text)
-    if any(token in normalized for token in ("areal", "volumetric", "面积", "体积")):
-        return {"value": None, "source": "unrecognized", "raw": raw}
-    if any(token in normalized for token in ("discharge", "dchg", "dischg", "放")):
-        return {"value": "discharge", "source": "config", "raw": raw}
-    if any(token in normalized for token in ("charge", "chg", "充")):
-        return {"value": "charge", "source": "config", "raw": raw}
-    return {"value": None, "source": "unrecognized", "raw": raw}
+    normalized = _norm(_config_value(entry) or "")
+    unsupported = any(token in normalized for token in ("areal", "volumetric", "面积", "体积"))
+    if any(token in normalized for token in ("discharge", "dchg", "dischg", "dis", "放")):
+        branch, branch_source = "discharge", "config"
+    elif any(token in normalized for token in ("charge", "chg", "充")):
+        branch, branch_source = "charge", "config"
+    else:
+        branch, branch_source = None, "unrecognized"
+    if unsupported:
+        basis, basis_source = None, "unrecognized"
+    elif any(token in normalized for token in ("specific", "比容量", "mahg", "gravimetric")):
+        basis, basis_source = "specific", "config"
+    elif any(token in normalized for token in ("absolute", "total", "mah")):
+        basis, basis_source = "absolute", "config"
+    else:
+        basis, basis_source = None, "unrecognized"
+    if branch is None and basis is not None and not unsupported:
+        branch, branch_source = "discharge", "default"
+    if basis is None and branch is not None and not unsupported:
+        basis, basis_source = default_basis, "default"
+    source = ("unrecognized" if unsupported or branch is None or basis is None
+              else "config")
+    return {
+        "value": {"branch": branch, "basis": basis},
+        "source": source,
+        "raw": raw,
+        "branch_source": branch_source,
+        "basis_source": basis_source,
+    }
 
 
 def _parse_retention_reference(entry):
@@ -279,7 +334,7 @@ def _parse_retention_reference(entry):
         return {"value": cycle, "source": "config", "raw": raw}
     text = str(value or "").strip().casefold()
     normalized = _norm(text)
-    if normalized in ("first", "1st", "firstvalid"):
+    if normalized in ("first", "firstvalid"):
         return {"value": "first", "source": "config", "raw": raw}
     if normalized in ("max", "maximum", "peak"):
         return {"value": "max", "source": "config", "raw": raw}
@@ -289,29 +344,48 @@ def _parse_retention_reference(entry):
     return {"value": None, "source": "unrecognized", "raw": raw}
 
 
+def _ce_branch(value):
+    text = str(value or "").casefold()
+    normalized = _norm(text)
+    if (any(token in normalized for token in ("discharge", "dischg", "dchg", "dis"))
+            or normalized == "d" or normalized.startswith("qd") or "放" in text):
+        return "discharge"
+    if (any(token in normalized for token in ("charge", "chg"))
+            or normalized in ("c", "ch", "qc") or normalized.startswith("qch") or "充" in text):
+        return "charge"
+    return None
+
+
+def _ce_definition(value):
+    if isinstance(value, dict):
+        numerator = value.get("numerator", value.get("num"))
+        denominator = value.get("denominator", value.get("den"))
+        if numerator is not None and denominator is not None:
+            numerator = _ce_branch(numerator)
+            denominator = _ce_branch(denominator)
+            if numerator and denominator and numerator != denominator:
+                return numerator + "/" + denominator, " ".join(str(item) for item in value.values())
+        return None, " ".join(str(item) for item in value.values())
+    text = str(value or "")
+    parts = re.split(r"\s*(?:/|／|\bover\b)\s*", text, maxsplit=1, flags=re.I)
+    if len(parts) == 2:
+        numerator = _ce_branch(parts[0])
+        denominator = _ce_branch(parts[1])
+        if numerator and denominator and numerator != denominator:
+            return numerator + "/" + denominator, text
+    return None, text
+
+
 def _parse_ce(entry):
     if entry is None:
-        definition = "discharge/charge"
-        source = "default"
-        raw = None
-        text = ""
+        definition, source, raw, text = "discharge/charge", "default", None, ""
     else:
         raw = _config_raw(entry)
-        text = str(_config_value(entry) or "").casefold()
-        source = "config"
-        definition = None
-    if entry is None:
-        pass
-    else:
-        discharge_pattern = re.compile(r"discharge|dischg|dchg|放电|q[_\s-]*dis", re.I)
-        charge_pattern = re.compile(r"charge|(?<!d)chg|充电|q[_\s-]*chg", re.I)
-        discharge = discharge_pattern.search(text)
-        charge = charge_pattern.search(text)
-        if discharge and charge:
-            definition = ("discharge/charge" if discharge.start() < charge.start()
-                          else "charge/discharge")
-        else:
-            source = "unrecognized"
+        value = _config_value(entry)
+        definition, text = _ce_definition(value)
+        if isinstance(value, dict):
+            text += " " + " ".join(str(key) for key in value.keys())
+        source = "config" if definition else "unrecognized"
     if source == "unrecognized":
         return {"resolved": {"value": None, "source": source, "raw": raw},
                 "pairing": {"value": None, "source": source, "raw": raw}}
@@ -347,31 +421,32 @@ def _width_mm(entry, warnings):
 
 
 def _config_unrecognized(entries):
-    recognized = set()
-    for aliases in CONFIG_ALIASES.values():
-        recognized.update(aliases)
-    recognized.update(("caseid", "outputcontract", "units", "columnunits", "columns",
-                       "columnmap", "columnroles", "value", "unit"))
+    config_fields = [
+        entry for entry in entries
+        if not _inside_config_mapping(entry)
+        and (entry["norm"] == "caseid"
+             or any(_matches_config_key(entry["norm"], category)
+                    for category in ("mass", "target_cycles", "retention_reference",
+                                     "capacity_type", "ce_definition", "figure_width")))
+    ]
     unknown = []
     for entry in entries:
         normalized = entry["norm"]
-        path_parts = entry["path"].split(".")
-        parent = _norm(path_parts[-2]) if len(path_parts) > 1 else ""
-        known_mass = "mass" in normalized and not normalized.endswith("unit")
-        known_width = normalized.endswith(("widthmm", "widthcm", "widthin", "widthinch", "widthpt"))
+        if _inside_config_mapping(entry) or normalized in CONFIG_MAP_KEYS:
+            continue
+        if normalized in ("caseid", "value", "unit"):
+            continue
+        if (any(_matches_config_key(normalized, category)
+                for category in ("mass", "target_cycles", "retention_reference",
+                                 "capacity_type", "ce_definition", "figure_width"))
+                or (normalized.endswith("unit")
+                    and any(_matches_config_key(normalized[:-4], category)
+                            for category in ("mass", "target_cycles", "retention_reference",
+                                             "capacity_type", "ce_definition", "figure_width")))):
+            continue
+        if any(entry["path"].startswith(field["path"] + ".") for field in config_fields):
+            continue
         if isinstance(entry["value"], dict) and "value" not in entry["value"]:
-            continue
-        if normalized in recognized or known_mass:
-            continue
-        if known_width:
-            continue
-        if normalized.endswith("unit") and any(alias in normalized for alias in recognized):
-            continue
-        if parent in ("units", "columnunits", "columns", "columnmap", "columnroles",
-                      "outputcontract", "activemass", "activematerialmass", "figurewidth"):
-            continue
-        # Object payload members belong to the recognized quantity immediately above.
-        if normalized in ("value", "unit"):
             continue
         if entry["key"] not in unknown:
             unknown.append(entry["key"])
@@ -393,6 +468,13 @@ def _config_maps(config):
             for role, unit in value.items():
                 units[_norm(role)] = unit
     return mappings, units
+
+
+def _case_id(entries, csv_path):
+    for entry in entries:
+        if not _inside_config_mapping(entry) and entry["norm"] == "caseid":
+            return _config_value(entry)
+    return Path(csv_path).stem
 
 
 def _unit_for_role(role, column_name, units_map, header_unit):
@@ -855,7 +937,7 @@ def _serializable_cycle(value):
     return value
 
 
-def _resolve_cycle_config(config, entries, records, cycle_rows, per_cycle, warnings):
+def _resolve_cycle_config(config, entries, records, cycle_rows, per_cycle, warnings, default_basis):
     target_entry = _find_config_entry(entries, "target_cycles")
     parsed_targets = _parse_targets(target_entry)
     if target_entry is None:
@@ -885,10 +967,12 @@ def _resolve_cycle_config(config, entries, records, cycle_rows, per_cycle, warni
     elif reference["source"] == "unrecognized":
         warnings.append("retention_reference_unrecognized: retention is unavailable")
     capacity_entry = _find_config_entry(entries, "capacity_type")
-    capacity_type = _parse_capacity_type(capacity_entry)
-    if capacity_type["source"] == "default":
-        warnings.append("default_capacity_type: discharge")
-    elif capacity_type["source"] == "unrecognized":
+    capacity_type = _parse_capacity_type(capacity_entry, default_basis)
+    if capacity_type["branch_source"] == "default":
+        warnings.append("default_capacity_branch: discharge")
+    if capacity_type["basis_source"] == "default":
+        warnings.append("default_capacity_basis: {}".format(default_basis))
+    if capacity_type["source"] == "unrecognized":
         warnings.append("capacity_type_unrecognized_or_unsupported: selected capacity and retention are unavailable")
     ce_entry = _find_config_entry(entries, "ce_definition")
     ce = _parse_ce(ce_entry)
@@ -932,6 +1016,8 @@ def _compute_analysis(table, config, csv_path, config_path):
     if mode == "integrated":
         limitations.append("Capacity is integrated from current and time within contiguous branch and step segments.")
         warnings.append("integrated_capacity: using trapezoidal current-time integration")
+    default_basis = ("specific" if specific_source or (absolute_source and mass["value"] is not None)
+                     else "absolute")
     if "cycle" not in roles:
         limitations.append("Cycle numbering is inferred from discharge-to-charge transitions.")
     cycle_ids = list(dict.fromkeys(record["cycle"] for record in records if record.get("cycle") is not None))
@@ -1002,19 +1088,22 @@ def _compute_analysis(table, config, csv_path, config_path):
             "_branch_values": branch_values,
         })
     target_resolved, targets, reference, capacity_type, ce, width = _resolve_cycle_config(
-        config, entries, records, grouped, per_cycle, warnings)
-    selected_kind = capacity_type["value"]
-    selected_unit = None
-    if selected_kind:
+        config, entries, records, grouped, per_cycle, warnings, default_basis)
+    selected_kind = (capacity_type["value"]["branch"]
+                     if capacity_type["source"] != "unrecognized" else None)
+    selected_basis = (capacity_type["value"]["basis"]
+                      if capacity_type["source"] != "unrecognized" else None)
+    selected_unit = "mAh g⁻¹" if selected_basis == "specific" else "mAh" if selected_basis == "absolute" else None
+    if selected_basis == "specific" and absolute_source and mass["value"] is None:
+        warnings.append("specific_capacity_requires_mass: selected specific capacity is unavailable; no mAh fallback")
+    if selected_basis == "absolute" and specific_source and mass["value"] is None:
+        warnings.append("absolute_capacity_requires_mass: selected absolute capacity is unavailable")
+    if selected_kind and selected_basis and capacity_type["source"] != "unrecognized":
         for item in per_cycle:
             selected = item["_branch_values"][selected_kind]
-            item["selected_capacity"] = selected["specific"] if selected["specific"] is not None else selected["capacity_mAh"]
-            if selected["specific"] is not None:
-                item["selected_capacity_unit"] = "mAh g⁻¹"
-            elif selected["capacity_mAh"] is not None:
-                item["selected_capacity_unit"] = "mAh"
-            if item["selected_capacity_unit"]:
-                selected_unit = item["selected_capacity_unit"]
+            item["selected_capacity"] = (selected["specific"] if selected_basis == "specific"
+                                         else selected["capacity_mAh"])
+            item["selected_capacity_unit"] = selected_unit
     if ce["resolved"]["value"]:
         numerator_name, denominator_name = ce["resolved"]["value"].split("/")
         for index, item in enumerate(per_cycle):
@@ -1132,6 +1221,7 @@ def _compute_analysis(table, config, csv_path, config_path):
         "capacity_unit": "mAh g⁻¹" if specific_source or (absolute_source and mass["value"] is not None) else "mAh",
         "selected_unit": selected_unit or ("mAh g⁻¹" if specific_source else "mAh"),
         "capacity_type": selected_kind,
+        "capacity_basis": selected_basis,
         "ce_pairing": ce["pairing"]["value"],
         "config_unrecognized_keys": unrecognized,
         "has_partial": bool(unrecognized or missing_targets or not per_cycle
@@ -1296,8 +1386,9 @@ def _segment_metric(points, key, cycle_key=None):
 
 
 def _text(x, y, value, size=7, anchor="middle", extra=""):
-    return '<text x="{:.3f}" y="{:.3f}" text-anchor="{}" font-size="{}pt"{}>{}</text>'.format(
-        x, y, anchor, size, extra, html.escape(str(value), quote=True))
+    font_size_mm = size * 25.4 / 72.0
+    return '<text x="{:.3f}" y="{:.3f}" text-anchor="{}" font-size="{:.3f}"{}>{}</text>'.format(
+        x, y, anchor, font_size_mm, extra, html.escape(str(value), quote=True))
 
 
 def _line(x1, y1, x2, y2, extra=""):
@@ -1431,8 +1522,9 @@ def _render_svg(analysis, case_id):
         parts.append(_line(right, y, right - 1.3, y, 'stroke="#222" stroke-width="0.22"'))
         parts.append(_text(right + 1.5, y + 1.0, _fmt(tick), 6, "start"))
     if analysis["capacity_type"]:
-        noun = "Specific capacity" if analysis["selected_unit"] == "mAh g⁻¹" else "Capacity"
-        cap_label = "{} {} ({})".format(noun, analysis["capacity_type"], analysis["selected_unit"])
+        noun = "specific capacity" if analysis["capacity_basis"] == "specific" else "capacity"
+        cap_label = "{} {} ({})".format(
+            analysis["capacity_type"].capitalize(), noun, analysis["selected_unit"])
     else:
         cap_label = "Selected capacity (unrecognized)"
     parts.append(_text((left + right) / 2, bottom2 + 9.0, "Cycle number", 7))
@@ -1490,7 +1582,7 @@ def _base_result(csv_path, config_path, config=None):
     target_entry = _find_config_entry(entries, "target_cycles")
     width_entry = _find_config_entry(entries, "figure_width")
     return {
-        "case_id": config.get("case_id") if isinstance(config, dict) else Path(csv_path).stem,
+        "case_id": _case_id(entries, csv_path),
         "status": "failed",
         "inputs": {
             "csv": {"path": str(csv_path), "sha256": None, "encoding": None, "delimiter": None, "header_row": None},
@@ -1505,8 +1597,13 @@ def _base_result(csv_path, config_path, config=None):
                               "raw": _config_raw(target_entry)},
             "retention_reference": {"value": None if ref_entry else "first", "source": "default" if ref_entry is None else "unrecognized",
                                     "raw": _config_raw(ref_entry)},
-            "capacity_type": {"value": None if cap_entry else "discharge", "source": "default" if cap_entry is None else "unrecognized",
-                              "raw": _config_raw(cap_entry)},
+            "capacity_type": {
+                "value": None if cap_entry else {"branch": "discharge", "basis": None},
+                "source": "default" if cap_entry is None else "unrecognized",
+                "raw": _config_raw(cap_entry),
+                "branch_source": "default" if cap_entry is None else "unrecognized",
+                "basis_source": "default" if cap_entry is None else "unrecognized",
+            },
             "ce_definition": {"value": None if ce_entry else "discharge/charge", "source": "default" if ce_entry is None else "unrecognized",
                               "raw": _config_raw(ce_entry)},
             "ce_pairing": {"value": None, "source": "default" if ce_entry is None else "unrecognized",
@@ -1533,11 +1630,27 @@ def _apply_output_contract(result, config):
     if contract is None:
         return
     fields = list(contract.keys()) if isinstance(contract, dict) else list(contract) if isinstance(contract, list) else []
+    aliases = {
+        "figure": "outputs", "figuresvg": "outputs", "svg": "outputs", "figurepath": "outputs",
+        "editablesource": "outputs", "artifacts": "outputs", "files": "outputs", "exports": "outputs",
+        "outputfiles": "outputs", "metrics": "per_cycle", "cyclemetrics": "per_cycle",
+        "cycles": "per_cycle", "percycle": "per_cycle", "data": "per_cycle", "results": "per_cycle",
+        "cycledata": "per_cycle", "notes": "limitations", "limitations": "limitations",
+        "uncertainty": "limitations", "caveats": "limitations", "source": "source",
+        "provenance": "source", "evidence": "source", "sourceprovenance": "source",
+        "parameters": "config_resolved",
+        "config": "config_resolved", "configuration": "config_resolved",
+        "resolvedconfig": "config_resolved", "changes": "changes", "modifications": "changes",
+        "history": "changes", "revisions": "changes",
+    }
     known = {_norm(key): key for key in result.keys()}
     for field in fields:
         name = str(field)
         normalized = _norm(name)
-        if normalized in known:
+        canonical = known.get(normalized) or aliases.get(normalized)
+        if canonical:
+            if name != canonical:
+                result[name] = result.get(canonical)
             continue
         result[name] = None
         result["warnings"].append("unrecognized output_contract field: {}".format(name))
@@ -1597,7 +1710,7 @@ def run(csv_path, config_path, outdir):
             "header_row": table["header_row"],
         })
         analysis = _compute_analysis(table, config, csv_path, config_path)
-        result["case_id"] = config.get("case_id") or Path(csv_path).stem
+        result["case_id"] = _case_id(_walk_config(config), csv_path)
         result["column_mapping"] = analysis["column_mapping"]
         result["units"] = analysis["units"]
         result["config_resolved"] = analysis["config_resolved"]
