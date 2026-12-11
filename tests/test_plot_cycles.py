@@ -198,6 +198,55 @@ class PlotCyclesTests(unittest.TestCase):
         self.assertTrue(any("bare width <= 20 interpreted as inches" in warning for warning in result["warnings"]))
         self.assertAlmostEqual(float(ET.parse(str(Path(output, "figure.svg"))).getroot().attrib["width"][:-2]), 88.9)
 
+    def test_chinese_unit_object_members_for_mass_and_width(self):
+        self.write_standard(cycles=(1,))
+        config = self.base_config(
+            target_cycles=[1],
+            active_mass={"数值": 5, "单位": "mg"},
+            figure_width={"大小": 3.5, "单位": "in"},
+        )
+        code, result, output = self.run_case(config, outdir=self.root / "chinese-members")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["config_resolved"]["active_mass_g"]["value"], 0.005)
+        self.assertEqual(result["config_resolved"]["figure_width_mm"]["value"], 88.9)
+        self.assertEqual(result["per_cycle"][0]["selected_capacity"], 360.0)
+        self.assertEqual(result["config_unrecognized_keys"], [])
+        svg = ET.parse(str(Path(output, "figure.svg"))).getroot()
+        self.assertEqual(svg.attrib["width"], "88.900mm")
+
+        fallback = self.base_config(
+            target_cycles=[1],
+            active_mass={"重量": 5, "单位": "mg"},
+            figure_width={"尺寸": 3.5, "单位": "in"},
+        )
+        code, result, unused_output = self.run_case(fallback, outdir=self.root / "numeric-member-fallback")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["config_resolved"]["active_mass_g"]["value"], 0.005)
+        self.assertEqual(result["config_resolved"]["figure_width_mm"]["value"], 88.9)
+        self.assertEqual(result["config_unrecognized_keys"], [])
+
+    def test_json_metrics_and_svg_data_values_round_to_ten_significant_digits(self):
+        self.write_csv(
+            ["Cycle", "State", "Voltage(V)", "Charge Capacity(mAh)", "Discharge Capacity(mAh)"],
+            [[1, "charge", 3.0, 0.38, 0.38],
+             [1, "charge", 4.0, 1.1, 0.38],
+             [1, "discharge", 4.0, 1.1, 0.38],
+             [1, "discharge", 3.0, 1.1, 1.1]],
+        )
+        config = self.base_config(target_cycles=[1], capacity_type="absolute")
+        code, result, output = self.run_case(config)
+        self.assertEqual(code, 0)
+        item = result["per_cycle"][0]
+        self.assertEqual(item["charge_capacity_mAh"], 0.72)
+        self.assertEqual(item["discharge_capacity_mAh"], 0.72)
+        self.assertEqual(item["selected_capacity"], 0.72)
+        result_text = Path(output, "result.json").read_text(encoding="utf-8")
+        self.assertNotIn("0.7200000000000001", result_text)
+        svg = ET.parse(str(Path(output, "figure.svg"))).getroot()
+        capacity_marker = svg.find(".//*[@id='series-capacity']").find(SVG_NS + "circle")
+        self.assertEqual(capacity_marker.attrib["data-value"], "0.72")
+        self.assertNotIn("0.7200000000000001", Path(output, "figure.svg").read_text(encoding="utf-8"))
+
     def test_missing_options_use_documented_defaults(self):
         self.write_standard()
         code, result, unused_output = self.run_case({"active_mass_mg": 10})

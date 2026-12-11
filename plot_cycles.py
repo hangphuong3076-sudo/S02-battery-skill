@@ -130,15 +130,53 @@ def _cycle_value(value):
     return number
 
 
+VALUE_MEMBER_KEYS = frozenset(("value", "val", "amount", "number", "数值", "值", "数量", "大小"))
+UNIT_MEMBER_KEYS = frozenset(("unit", "units", "单位"))
+
+
+def _value_member(mapping):
+    numeric_members = []
+    for key, value in mapping.items():
+        normalized = _norm(key)
+        if normalized in VALUE_MEMBER_KEYS:
+            return key, value
+        if normalized not in UNIT_MEMBER_KEYS and _number(value) is not None:
+            numeric_members.append((key, value))
+    return numeric_members[0] if len(numeric_members) == 1 else (None, None)
+
+
+def _unit_member(mapping):
+    for key, value in mapping.items():
+        if _norm(key) in UNIT_MEMBER_KEYS:
+            return key, value
+    return None, None
+
+
+def _is_value_unit_object(value, config_field=False):
+    if not isinstance(value, dict):
+        return False
+    key, unused_member = _value_member(value)
+    if key is None:
+        return False
+    if _norm(key) in VALUE_MEMBER_KEYS:
+        return True
+    unit_key, unused_unit = _unit_member(value)
+    return unit_key is not None or config_field
+
+
 def _entry_value(entry):
     value = entry["value"]
     unit = None
     if isinstance(value, dict):
-        unit = value.get("unit")
-        value = value.get("value")
+        value_key, value_member = _value_member(value)
+        unit_key, unit_member = _unit_member(value)
+        unit = unit_member if unit_key is not None else None
+        value = value_member if value_key is not None else None
     parent = entry.get("parent")
     if unit is None and isinstance(parent, dict):
         unit = parent.get("unit")
+        if unit is None:
+            unit = parent.get("单位")
     if unit is None:
         suffix = re.search(r"(?:mg|kg|ug|μg|µg|g|mm|cm|inch|in|pt)$", entry["norm"], re.I)
         if suffix:
@@ -171,7 +209,8 @@ def _walk_config(config):
             norm = _norm(key)
             entry = {"key": str(key), "norm": norm, "path": path, "value": value, "parent": obj}
             entries.append(entry)
-            if isinstance(value, dict) and norm not in ("outputcontract",) and "value" not in value:
+            if (isinstance(value, dict) and norm not in ("outputcontract",)
+                    and not _is_value_unit_object(value, _config_field_key(norm))):
                 visit(value, path, obj)
 
     visit(config)
@@ -208,6 +247,13 @@ def _matches_config_key(normalized, category):
     if category == "figure_width":
         return "width" in normalized or "宽" in normalized
     return False
+
+
+def _config_field_key(normalized):
+    return (normalized == "caseid"
+            or any(_matches_config_key(normalized, category)
+                   for category in ("mass", "target_cycles", "retention_reference",
+                                    "capacity_type", "ce_definition", "figure_width")))
 
 
 def _find_config_entry(entries, category):
@@ -429,6 +475,11 @@ def _config_unrecognized(entries):
                     for category in ("mass", "target_cycles", "retention_reference",
                                      "capacity_type", "ce_definition", "figure_width")))
     ]
+    value_objects = [
+        entry["path"] for entry in entries
+        if isinstance(entry["value"], dict)
+        and _is_value_unit_object(entry["value"], _config_field_key(entry["norm"]))
+    ]
     unknown = []
     for entry in entries:
         normalized = entry["norm"]
@@ -445,6 +496,8 @@ def _config_unrecognized(entries):
                                              "capacity_type", "ce_definition", "figure_width")))):
             continue
         if any(entry["path"].startswith(field["path"] + ".") for field in config_fields):
+            continue
+        if any(entry["path"].startswith(path + ".") for path in value_objects):
             continue
         if isinstance(entry["value"], dict) and "value" not in entry["value"]:
             continue
@@ -1595,7 +1648,7 @@ def _render_svg(analysis, case_id):
             continue
         marker_x = _map_x(point["x"], x2_low, x2_high, left, right)
         marker_y = _map_y(point["capacity"], cap_low, cap_high, top2, bottom2)
-        parts.append('<circle cx="{:.3f}" cy="{:.3f}" r="1.0" fill="#2878b5" stroke="#2878b5" stroke-width="0.25" data-cycle="{}" data-value="{:.12g}" />'.format(
+        parts.append('<circle cx="{:.3f}" cy="{:.3f}" r="1.0" fill="#2878b5" stroke="#2878b5" stroke-width="0.25" data-cycle="{}" data-value="{:.10g}" />'.format(
             marker_x, marker_y, html.escape(str(point["cycle"]), quote=True), point["capacity"]))
     parts.append("</g>")
     ce_segments = _segment_metric(cycle_points, "ce", "cycle")
@@ -1615,7 +1668,7 @@ def _render_svg(analysis, case_id):
             marker_x, marker_y - marker_size,
             marker_x - marker_size, marker_y + marker_size * 0.8,
             marker_x + marker_size, marker_y + marker_size * 0.8)
-        parts.append('<polygon points="{}" fill="#ffffff" stroke="#d9534f" stroke-width="0.4" data-cycle="{}" data-value="{:.12g}" />'.format(
+        parts.append('<polygon points="{}" fill="#ffffff" stroke="#d9534f" stroke-width="0.4" data-cycle="{}" data-value="{:.10g}" />'.format(
             triangle_points, html.escape(str(point["cycle"]), quote=True), point["ce"]))
     parts.append("</g>")
     last_retention = analysis["retention"]["last_retention_percent"]
@@ -1728,8 +1781,10 @@ def _write_json(path, value):
 
 
 def _json_safe(value):
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return float(format(value, ".10g"))
     if isinstance(value, dict):
         return {key: _json_safe(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
